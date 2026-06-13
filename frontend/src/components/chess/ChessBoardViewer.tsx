@@ -146,7 +146,6 @@ const ChessBoardViewer = ({
             const isWhitePiece = pieceType[0] === 'w';
             
             if (isWhiteTurn !== isWhitePiece) {
-                console.log('Not your turn!');
                 return false;
             }
             
@@ -203,10 +202,6 @@ const ChessBoardViewer = ({
     // Adjust badge position based on board orientation
     const isFlipped = boardOrientation === 'black';
 
-    // Debug: log the custom square styles
-    // if (Object.keys(customSquareStyles).length > 0) {
-    //     console.log('🎨 Square highlights:', customSquareStyles);
-    // }
 
     return (
         <div style={{ width: '100%', maxWidth: '560px', margin: '0 auto', position: 'relative' }}>
@@ -282,4 +277,4 @@ const ClassificationBadge = ({
     );
 };
 
-export default ChessBoardViewer;
+export default React.memo(ChessBoardViewer);
