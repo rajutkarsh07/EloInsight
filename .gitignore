@@ -15,15 +15,9 @@ build/
 *.d.ts.map
 
 # Environment variables
-.env
-.env.local
-.env.development
-.env.test
-.env.production
 .env.*.local
 
 # IDE
-.vscode/
 .idea/
 *.swp
 *.swo
@@ -111,3 +105,4 @@ stockfish_*
 *.cert
 secrets/
 credentials/
+config.bat

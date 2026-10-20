@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { RotateCw, AlertTriangle, XCircle, MinusCircle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Star, Zap, Check, ArrowLeft, Target, BookOpen, RefreshCw, Undo2, FlaskConical, Loader2, ChevronDown, TrendingUp, Copy, CheckCircle, Crosshair, Clock, Play, Pause, Volume2, VolumeX, Keyboard, X, Lightbulb, PlayCircle } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine, ReferenceDot } from 'recharts';
@@ -457,18 +457,7 @@ const AnalysisViewer = () => {
                 const userColor = getUserColor(data);
                 setBoardOrientation(userColor);
 
-                // Debug: Log data used for Review Graph
-                // console.log('📊 Review Graph Data:', {
-                //     totalMoves: data.moves.length,
-                //     sampleMoves: data.moves.slice(0, 5).map(m => ({
-                //         halfMove: m.halfMove,
-                //         playedMove: m.playedMove,
-                //         evaluation: m.evaluation,
-                //         mateIn: m.mateIn,
-                //         classification: m.classification,
-                //     })),
-                //     allEvaluations: data.moves.map(m => m.evaluation),
-                // });
+
             } catch (err) {
                 console.error('Error fetching analysis:', err);
                 setError('Failed to load analysis');
@@ -3292,4 +3281,4 @@ const AnalysisViewer = () => {
     );
 };
 
-export default AnalysisViewer;
+export default React.memo(AnalysisViewer);
