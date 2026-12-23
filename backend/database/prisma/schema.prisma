@@ -233,6 +233,10 @@ model Analysis {
   goodMovesBlack      Int @default(0) @map("good_moves_black")
   bookMovesWhite      Int @default(0) @map("book_moves_white")
   bookMovesBlack      Int @default(0) @map("book_moves_black")
+  greatMovesWhite     Int @default(0) @map("great_moves_white")
+  greatMovesBlack     Int @default(0) @map("great_moves_black")
+  missedWinsWhite     Int @default(0) @map("missed_wins_white")
+  missedWinsBlack     Int @default(0) @map("missed_wins_black")
 
   // Performance ratings
   performanceRatingWhite Int? @map("performance_rating_white")
@@ -259,15 +263,25 @@ model Analysis {
 
 /// Individual position analysis (per-move evaluations)
 model PositionAnalysis {
-  id         String @id @default(uuid()) @db.Uuid
-  analysisId String @map("analysis_id") @db.Uuid
-  moveNumber Int    @map("move_number")
-  halfMove   Int    @map("half_move")
-  fen        String @db.Text
+  id         String  @id @default(uuid()) @db.Uuid
+  analysisId String  @map("analysis_id") @db.Uuid
+  moveNumber Int     @map("move_number")
+  halfMove   Int     @map("half_move")
+  fen        String  @db.Text // Position AFTER the move
+  fenBefore  String? @map("fen_before") @db.Text // Position BEFORE the move (NULL for rows written before 2026-12)
 
-  // Evaluation
+  // Evaluation of `fen` (after the move), relative to the side to move in `fen`
+  // (i.e. the opponent of the player who made this move), per UCI convention.
   evaluation Int? // Centipawns (NULL for mate)
-  mateIn     Int? @map("mate_in") // Positive: white mates, Negative: black mates
+  mateIn     Int? @map("mate_in") // Positive: side to move in `fen` mates; 0: side to move is checkmated
+
+  // Evaluation of `fenBefore`, relative to the player making this move
+  evaluationBefore Int? @map("evaluation_before")
+  mateInBefore     Int? @map("mate_in_before")
+
+  // Top engine lines from `fenBefore` (MultiPV), best first:
+  // [{ rank, moveUci, moveSan, evaluation: { centipawns?, mateIn?, isMate }, pv: string[] }]
+  candidateLines Json? @map("candidate_lines")
 
   // Moves
   bestMove      String  @map("best_move") @db.VarChar(10)
@@ -512,6 +526,9 @@ model AnalysisJob {
   errorMessage String? @map("error_message") @db.Text
   retryCount   Int     @default(0) @map("retry_count")
 
+  // Durable queue correlation (BullMQ job id)
+  queueJobId String? @map("queue_job_id") @db.VarChar(120)
+
   // Timestamps
   startedAt   DateTime? @map("started_at") @db.Timestamptz
   completedAt DateTime? @map("completed_at") @db.Timestamptz
@@ -526,6 +543,7 @@ model AnalysisJob {
   @@index([userId], map: "idx_analysis_jobs_user")
   @@index([status, priority(sort: Desc)], map: "idx_analysis_jobs_status")
   @@index([createdAt(sort: Desc)], map: "idx_analysis_jobs_created")
+  @@index([queueJobId], map: "idx_analysis_jobs_queue_job")
   @@map("analysis_jobs")
 }
 

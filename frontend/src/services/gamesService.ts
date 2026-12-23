@@ -1,5 +1,5 @@
 import { apiClient } from './apiClient';
-import type { Game, GameListResponse, Analysis } from '../types/api';
+import type { Game, GameListResponse } from '../types/api';
 
 export const gamesService = {
     async getGames(params?: {
@@ -20,11 +20,12 @@ export const gamesService = {
         return apiClient.post('/games/sync', { platform });
     },
 
-    async requestAnalysis(gameId: string, depth = 20): Promise<{ jobId: string; status: string }> {
-        return apiClient.post(`/games/${gameId}/analyze`, { depth, priority: 'normal' });
-    },
-
-    async getAnalysis(gameId: string): Promise<Analysis> {
-        return apiClient.get<Analysis>(`/analysis/${gameId}`);
+    /**
+     * Queue a Stockfish analysis of a stored game. The server analyses the
+     * game's stored PGN; poll GET /analysis/game/:id/status, then read the
+     * result with analysisService.getGameAnalysis.
+     */
+    async requestAnalysis(gameId: string, depth = 20): Promise<{ jobId?: string; status: string }> {
+        return apiClient.post(`/analysis/game/${gameId}?async=true`, { depth });
     },
 };

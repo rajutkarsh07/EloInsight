@@ -4,6 +4,7 @@ import { HttpService } from '@nestjs/axios';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { GameSyncClient } from './game-sync.client';
 import { firstValueFrom } from 'rxjs';
 import { IsString, IsOptional, IsNumber, IsIn, IsArray, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -85,7 +86,8 @@ export class GamesController {
     constructor(
         private authService: AuthService,
         private httpService: HttpService,
-        private prisma: PrismaService
+        private prisma: PrismaService,
+        private gameSync: GameSyncClient,
     ) { }
 
     @Get()
@@ -700,12 +702,17 @@ export class GamesController {
     @ApiOperation({ summary: 'Sync games from platform' })
     @ApiResponse({ status: 200, description: 'Sync initiated successfully' })
     @ApiResponse({ status: 401, description: 'Unauthorized' })
-    async syncGames(@Body('platform') platform: string) {
-        // Stub - will trigger game sync service later
+    @ApiResponse({ status: 503, description: 'Game sync service unavailable' })
+    async syncGames(@Request() req, @Body('platform') platform?: string) {
+        // game-sync syncs every linked, sync-enabled account of the user; the
+        // optional platform is kept for backward compatibility of the request.
+        const result = await this.gameSync.triggerUserSync(req.user.id);
         return {
-            jobId: 'sync-' + Date.now(),
-            status: 'queued',
-            message: `Game sync from ${platform} initiated`,
+            jobId: `sync-${req.user.id}-${Date.parse(result.timestamp) || Date.now()}`,
+            status: result.status,
+            message: result.status === 'queued'
+                ? `Game sync${platform ? ` from ${platform}` : ''} initiated`
+                : result.message,
         };
     }
 

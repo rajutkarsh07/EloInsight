@@ -34,7 +34,7 @@ export class AuthController {
     @ApiResponse({ status: 302, description: 'Redirects to Lichess OAuth page' })
     async lichessLogin(@Res() res: Response) {
         // null userId means login/register flow
-        const { url } = this.authService.getLichessAuthUrl(null);
+        const { url } = await this.authService.getLichessAuthUrl(null);
         res.redirect(url);
     }
 
@@ -43,7 +43,7 @@ export class AuthController {
     @ApiResponse({ status: 200, description: 'Returns the OAuth URL' })
     async getLichessLoginUrl() {
         // null userId means login/register flow
-        const { url, state } = this.authService.getLichessAuthUrl(null);
+        const { url, state } = await this.authService.getLichessAuthUrl(null);
         return { url, state };
     }
 
@@ -54,7 +54,7 @@ export class AuthController {
     @ApiResponse({ status: 302, description: 'Redirects to Lichess OAuth page' })
     async lichessLink(@Req() req: Request, @Res() res: Response) {
         const user = req.user as { id: string };
-        const { url } = this.authService.getLichessAuthUrl(user.id);
+        const { url } = await this.authService.getLichessAuthUrl(user.id);
         res.redirect(url);
     }
 
@@ -65,7 +65,7 @@ export class AuthController {
     @ApiResponse({ status: 200, description: 'Returns the OAuth URL' })
     async getLichessLinkUrl(@Req() req: Request) {
         const user = req.user as { id: string };
-        const { url, state } = this.authService.getLichessAuthUrl(user.id);
+        const { url, state } = await this.authService.getLichessAuthUrl(user.id);
         return { url, state };
     }
 
@@ -122,7 +122,7 @@ export class AuthController {
     @ApiOperation({ summary: 'Login or register via Google OAuth' })
     @ApiResponse({ status: 302, description: 'Redirects to Google OAuth page' })
     async googleLogin(@Res() res: Response) {
-        const { url } = this.authService.getGoogleAuthUrl();
+        const { url } = await this.authService.getGoogleAuthUrl();
         res.redirect(url);
     }
 
@@ -130,7 +130,7 @@ export class AuthController {
     @ApiOperation({ summary: 'Get Google OAuth URL (for SPA)' })
     @ApiResponse({ status: 200, description: 'Returns the OAuth URL' })
     async getGoogleAuthUrl() {
-        const { url, state } = this.authService.getGoogleAuthUrl();
+        const { url, state } = await this.authService.getGoogleAuthUrl();
         return { url, state };
     }
 

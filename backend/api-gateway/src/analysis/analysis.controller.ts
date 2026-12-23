@@ -32,17 +32,28 @@ import {
     BestMovesResponseDto,
     HealthCheckResponseDto,
 } from './dto/analysis.dto';
-import { Observable, map, catchError, of } from 'rxjs';
+import { Observable, map, catchError, of, from, switchMap } from 'rxjs';
+import { validatePgnForAnalysis } from './pgn-validation';
+import { AnalysisQueueService } from './analysis-queue.service';
+import { ConfigService } from '@nestjs/config';
+import { computeGameInsights, toWhitePerspective, winProbability, InsightMove } from './insights/game-insights';
+import { buildCoachingContext, CoachingContext } from './coaching/coaching-context';
 
 @ApiTags('analysis')
 @Controller('analysis')
 export class AnalysisController {
     private readonly logger = new Logger(AnalysisController.name);
 
+    private readonly syncWaitMs: number;
+
     constructor(
         private readonly analysisService: AnalysisGrpcService,
         private readonly prisma: PrismaService,
-    ) { }
+        private readonly analysisQueue: AnalysisQueueService,
+        config?: ConfigService,
+    ) {
+        this.syncWaitMs = Number(config?.get('ANALYSIS_SYNC_WAIT_MS') ?? 15 * 60_000);
+    }
 
     // === POSITION ANALYSIS ===
 
@@ -123,124 +134,55 @@ export class AnalysisController {
         @Body() dto: AnalyzeGameDto,
         @Query('async') asyncMode: string,
         @Request() req: any,
-    ): Promise<GameAnalysisResponseDto | { status: string; message: string; gameId: string }> {
-        // Check if game exists
-        const game = await this.prisma.game.findUnique({
-            where: { id: gameId },
+    ): Promise<GameAnalysisResponseDto | { status: string; message: string; gameId: string; jobId?: string }> {
+        // Only the owner may analyze a game. The stored PGN is the single
+        // source of truth: the client-supplied dto.pgn is ignored so a caller
+        // cannot attach arbitrary analysis to a stored game.
+        const game = await this.findOwnedGame(gameId, req.user?.id);
+        validatePgnForAnalysis(game.pgn);
+
+        // Both modes go through the durable queue: one job per game
+        // (duplicate requests attach to the in-flight job), retried on
+        // transient failures, with status tracked in AnalysisJob/Game rows.
+        const enqueued = await this.analysisQueue.enqueue({
+            gameId,
+            userId: req.user.id,
+            depth: dto.depth || 20,
+            multiPv: dto.multiPv,
         });
 
-        if (!game) {
-            throw new HttpException('Game not found', HttpStatus.NOT_FOUND);
-        }
-
-        // For async mode, queue the job and return immediately
         if (asyncMode === 'true') {
-            // Check if already processing
-            if (game.analysisStatus === 'PROCESSING') {
-                return {
-                    status: 'processing',
-                    message: 'Analysis is already in progress',
+            return enqueued.deduplicated
+                ? { status: 'processing', message: 'Analysis is already in progress', gameId, jobId: enqueued.analysisJobId }
+                : {
+                    status: 'queued',
+                    message: 'Analysis has been queued. Poll GET /analysis/game/:gameId/status for progress.',
                     gameId,
+                    jobId: enqueued.analysisJobId,
                 };
-            }
-
-            // Mark as queued and start background processing
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: {
-                    analysisStatus: 'PROCESSING',
-                    analysisRequestedAt: new Date(),
-                },
-            });
-
-            // Fire and forget - run analysis in background
-            this.runBackgroundAnalysis(gameId, game.pgn, dto.depth || 20, req.user?.id)
-                .catch(err => this.logger.error(`Background analysis failed for ${gameId}:`, err));
-
-            return {
-                status: 'queued',
-                message: 'Analysis has been queued. Poll GET /analysis/game/:gameId/status for progress.',
-                gameId,
-            };
         }
 
-        // Synchronous mode (original behavior)
-        try {
-            // Update game status to PROCESSING
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: {
-                    analysisStatus: 'PROCESSING',
-                    analysisRequestedAt: new Date(),
-                },
-            });
-
-            // Run analysis via gRPC
-            const result = await this.analysisService.analyzeGame(
-                {
-                    gameId,
-                    pgn: dto.pgn,
-                    depth: dto.depth,
-                    includeBookMoves: dto.includeBookMoves,
-                },
-                req.user?.id,
-            );
-
-            // Save analysis results to database
-            await this.saveAnalysisToDatabase(gameId, result, dto.depth || 20);
-
-            // Update game status to COMPLETED
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: { analysisStatus: 'COMPLETED' },
-            });
-
-            this.logger.log(`Analysis completed and saved for game ${gameId}`);
-
-            return this.mapGameAnalysis(result);
-        } catch (error) {
-            // Update game status to FAILED
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: { analysisStatus: 'FAILED' },
-            }).catch(() => {}); // Ignore if game doesn't exist
-
-            this.handleGrpcError(error);
-        }
+        // Synchronous mode (original contract): wait for the job and return the result.
+        const result = await this.analysisQueue.waitForResult(gameId, this.syncWaitMs);
+        this.logger.log(`Analysis completed and saved for game ${gameId}`);
+        return this.mapGameAnalysis(result);
     }
 
     /**
-     * Run analysis in background (fire-and-forget pattern)
+     * Load a game only if it belongs to the given user. Returns 404 (not 403)
+     * for games owned by someone else so that game IDs cannot be enumerated.
      */
-    private async runBackgroundAnalysis(
-        gameId: string,
-        pgn: string,
-        depth: number,
-        userId?: string,
-    ): Promise<void> {
-        try {
-            this.logger.log(`Starting background analysis for game ${gameId}`);
-
-            const result = await this.analysisService.analyzeGame(
-                { gameId, pgn, depth },
-                userId,
-            );
-
-            await this.saveAnalysisToDatabase(gameId, result, depth);
-
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: { analysisStatus: 'COMPLETED' },
-            });
-
-            this.logger.log(`Background analysis completed for game ${gameId}`);
-        } catch (error) {
-            this.logger.error(`Background analysis failed for game ${gameId}:`, error);
-            await this.prisma.game.update({
-                where: { id: gameId },
-                data: { analysisStatus: 'FAILED' },
-            }).catch(() => {});
+    private async findOwnedGame(gameId: string, userId: string | undefined) {
+        if (!userId) {
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
         }
+        const game = await this.prisma.game.findFirst({
+            where: { id: gameId, userId },
+        });
+        if (!game) {
+            throw new HttpException('Game not found', HttpStatus.NOT_FOUND);
+        }
+        return game;
     }
 
     @Get('game/:gameId/status')
@@ -285,97 +227,6 @@ export class AnalysisController {
         };
     }
 
-    private async saveAnalysisToDatabase(gameId: string, result: any, depth: number) {
-        const whiteMetrics = result.whiteMetrics || {};
-        const blackMetrics = result.blackMetrics || {};
-
-        // Delete existing position analyses if re-analyzing
-        await this.prisma.positionAnalysis.deleteMany({
-            where: { analysis: { gameId } },
-        });
-
-        // Upsert analysis record (create or update if already exists)
-        const analysisData = {
-            accuracyWhite: whiteMetrics.accuracy || 0,
-            accuracyBlack: blackMetrics.accuracy || 0,
-            acplWhite: whiteMetrics.acpl || 0,
-            acplBlack: blackMetrics.acpl || 0,
-            blundersWhite: whiteMetrics.blunders || 0,
-            blundersBlack: blackMetrics.blunders || 0,
-            mistakesWhite: whiteMetrics.mistakes || 0,
-            mistakesBlack: blackMetrics.mistakes || 0,
-            inaccuraciesWhite: whiteMetrics.inaccuracies || 0,
-            inaccuraciesBlack: blackMetrics.inaccuracies || 0,
-            brilliantMovesWhite: whiteMetrics.brilliantMoves || 0,
-            brilliantMovesBlack: blackMetrics.brilliantMoves || 0,
-            goodMovesWhite: whiteMetrics.goodMoves || 0,
-            goodMovesBlack: blackMetrics.goodMoves || 0,
-            bookMovesWhite: whiteMetrics.bookMoves || 0,
-            bookMovesBlack: blackMetrics.bookMoves || 0,
-            performanceRatingWhite: whiteMetrics.performanceRating || null,
-            performanceRatingBlack: blackMetrics.performanceRating || null,
-            analysisDepth: depth,
-            engineVersion: result.engineVersion || 'Stockfish 16',
-            totalPositions: result.moves?.length || 0,
-        };
-
-        const analysis = await this.prisma.analysis.upsert({
-            where: { gameId },
-            update: analysisData,
-            create: { gameId, ...analysisData },
-        });
-
-        // Save position analyses (move-by-move)
-        if (result.moves && result.moves.length > 0) {
-            const positionData = result.moves.map((move: any) => ({
-                analysisId: analysis.id,
-                moveNumber: move.moveNumber,
-                halfMove: move.ply,
-                fen: move.fenAfter || move.fenBefore,
-                evaluation: move.evalAfter?.centipawns ?? null,
-                mateIn: move.evalAfter?.mateIn ?? null,
-                bestMove: move.bestMove,
-                bestMoveUci: move.bestMoveUci || null, // UCI format for arrow display
-                playedMove: move.playedMove,
-                playedMoveUci: move.playedMoveUci || null, // UCI format for last move highlight
-                isBlunder: move.classification === 10,
-                isMistake: move.classification === 9,
-                isInaccuracy: move.classification === 8,
-                isBrilliant: move.classification === 1,
-                isGood: move.classification === 5,
-                isBook: move.classification === 6,
-                isBest: move.classification === 3,
-                classification: this.mapClassificationToEnum(move.classification),
-                centipawnLoss: move.centipawnLoss ?? null,
-                pv: move.pv || [],
-                depth: move.depth,
-            }));
-
-            await this.prisma.positionAnalysis.createMany({
-                data: positionData,
-            });
-        }
-
-        return analysis;
-    }
-
-    private mapClassificationToEnum(classification: number): string {
-        const classMap: Record<number, string> = {
-            1: 'BRILLIANT',
-            2: 'GREAT',
-            3: 'BEST',
-            4: 'EXCELLENT',
-            5: 'GOOD',
-            6: 'BOOK',
-            7: 'NORMAL',
-            8: 'INACCURACY',
-            9: 'MISTAKE',
-            10: 'BLUNDER',
-            11: 'MISSED_WIN',
-        };
-        return classMap[classification] || 'NORMAL';
-    }
-
     @Post('game/:gameId/stream')
     @UseGuards(JwtAuthGuard)
     @ApiBearerAuth('JWT-auth')
@@ -388,15 +239,16 @@ export class AnalysisController {
         @Body() dto: AnalyzeGameDto,
         @Request() req: any,
     ): Observable<MessageEvent> {
-        return this.analysisService.analyzeGameStream(
-            {
-                gameId,
-                pgn: dto.pgn,
-                depth: dto.depth,
-                includeBookMoves: dto.includeBookMoves,
-            },
-            req.user?.id,
-        ).pipe(
+        return from(this.findOwnedGame(gameId, req.user?.id)).pipe(
+            switchMap((game) => this.analysisService.analyzeGameStream(
+                {
+                    gameId,
+                    pgn: validatePgnForAnalysis(game.pgn),
+                    depth: dto.depth,
+                    includeBookMoves: dto.includeBookMoves,
+                },
+                req.user?.id,
+            )),
             map((progress) => ({
                 data: {
                     gameId: progress.gameId,
@@ -412,8 +264,11 @@ export class AnalysisController {
             } as MessageEvent)),
             catchError((error) => {
                 this.logger.error(`Stream error: ${error.message}`);
+                const type = error instanceof HttpException
+                    ? HttpStatus[error.getStatus()]
+                    : error.type || 'error';
                 return of({
-                    data: { error: error.message, type: error.type || 'error' },
+                    data: { error: error.message, type },
                 } as MessageEvent);
             }),
         );
@@ -427,11 +282,58 @@ export class AnalysisController {
     @ApiResponse({ status: 200, description: 'Analysis retrieved successfully' })
     @ApiResponse({ status: 404, description: 'Analysis not found' })
     async getGameAnalysis(@Param('gameId') gameId: string, @Request() req: any) {
+        const view = await this.loadAnalysisView(gameId, req.user?.id);
+        if (!view) {
+            return {
+                gameId,
+                status: 'not_analyzed',
+                message: 'Use POST /analysis/game/:gameId to request analysis',
+            };
+        }
+        return view;
+    }
+
+    @Get('game/:gameId/coaching-context')
+    @UseGuards(JwtAuthGuard)
+    @ApiBearerAuth('JWT-auth')
+    @ApiOperation({
+        summary: 'Get the AI-coaching context for an analysed game',
+        description: 'Typed, size-bounded summary of the stored Stockfish analysis for a future coaching provider. No AI is called.',
+    })
+    @ApiParam({ name: 'gameId', description: 'Game identifier' })
+    @ApiQuery({ name: 'side', required: false, enum: ['white', 'black'], description: 'Side to coach; omit for both' })
+    @ApiResponse({ status: 200, description: 'Coaching context' })
+    @ApiResponse({ status: 404, description: 'Game not found' })
+    @ApiResponse({ status: 409, description: 'Game not analysed yet' })
+    async getCoachingContext(
+        @Param('gameId') gameId: string,
+        @Query('side') side: string | undefined,
+        @Request() req: any,
+    ): Promise<CoachingContext> {
+        if (side !== undefined && side !== 'white' && side !== 'black') {
+            throw new HttpException("side must be 'white' or 'black'", HttpStatus.BAD_REQUEST);
+        }
+        const view = await this.loadAnalysisView(gameId, req.user?.id);
+        if (!view) {
+            throw new HttpException('Game has not been analysed yet', HttpStatus.CONFLICT);
+        }
+        return buildCoachingContext(view, (side as 'white' | 'black' | undefined) ?? null);
+    }
+
+    /**
+     * Stored analysis of a game owned by `userId`, in the GET game/:gameId
+     * response shape. Throws 404 for unknown or foreign games; null when the
+     * game has not been analysed.
+     */
+    private async loadAnalysisView(gameId: string, userId: string | undefined) {
+        if (!userId) {
+            throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+        }
         // Fetch game with analysis from database
         const game = await this.prisma.game.findFirst({
             where: {
                 id: gameId,
-                userId: req.user.id,
+                userId,
             },
             include: {
                 analysis: {
@@ -449,21 +351,48 @@ export class AnalysisController {
         }
 
         if (!game.analysis) {
-            return {
-                gameId,
-                status: 'not_analyzed',
-                message: 'Use POST /analysis/game/:gameId to request analysis',
-            };
+            return null;
         }
 
         const analysis = game.analysis;
 
+        const metricsFor = (side: 'White' | 'Black') => ({
+            accuracy: Number(analysis[`accuracy${side}`]) || 0,
+            acpl: Number(analysis[`acpl${side}`]) || 0,
+            blunders: analysis[`blunders${side}`],
+            mistakes: analysis[`mistakes${side}`],
+            inaccuracies: analysis[`inaccuracies${side}`],
+            brilliantMoves: analysis[`brilliantMoves${side}`],
+            goodMoves: analysis[`goodMoves${side}`],
+            bookMoves: analysis[`bookMoves${side}`],
+            greatMoves: analysis[`greatMoves${side}`] ?? 0,
+            missedWins: analysis[`missedWins${side}`] ?? 0,
+            performanceRating: analysis[`performanceRating${side}`] as number | null,
+        });
+        const whiteMetrics = metricsFor('White');
+        const blackMetrics = metricsFor('Black');
+
+        const insightMoves: InsightMove[] = analysis.positionAnalyses.map((pos) => ({
+            halfMove: pos.halfMove,
+            fen: pos.fen,
+            evaluation: pos.evaluation,
+            mateIn: pos.mateIn,
+            classification: pos.classification.toLowerCase(),
+            centipawnLoss: pos.centipawnLoss,
+            playedMove: pos.playedMove,
+        }));
+        // Derived, server-side insights (single source of truth for clients).
+        const insights = computeGameInsights(insightMoves, { white: whiteMetrics, black: blackMetrics });
+        // Older analyses have no stored rating: fall back to the computed one.
+        whiteMetrics.performanceRating ??= insights.gameRating.white;
+        blackMetrics.performanceRating ??= insights.gameRating.black;
+
         return {
             gameId,
-            status: 'completed',
+            status: 'completed' as const,
             game: {
                 id: game.id,
-                platform: game.platform === 'CHESS_COM' ? 'chess.com' : 'lichess',
+                platform: this.mapPlatformToString(game.platform),
                 whitePlayer: game.whitePlayer,
                 blackPlayer: game.blackPlayer,
                 result: this.mapGameResultToString(game.result),
@@ -472,53 +401,56 @@ export class AnalysisController {
                 openingName: game.openingName,
                 pgn: game.pgn,
             },
-            whiteMetrics: {
-                accuracy: Number(analysis.accuracyWhite) || 0,
-                acpl: Number(analysis.acplWhite) || 0,
-                blunders: analysis.blundersWhite,
-                mistakes: analysis.mistakesWhite,
-                inaccuracies: analysis.inaccuraciesWhite,
-                brilliantMoves: analysis.brilliantMovesWhite,
-                goodMoves: analysis.goodMovesWhite,
-                bookMoves: analysis.bookMovesWhite,
-                performanceRating: analysis.performanceRatingWhite,
-            },
-            blackMetrics: {
-                accuracy: Number(analysis.accuracyBlack) || 0,
-                acpl: Number(analysis.acplBlack) || 0,
-                blunders: analysis.blundersBlack,
-                mistakes: analysis.mistakesBlack,
-                inaccuracies: analysis.inaccuraciesBlack,
-                brilliantMoves: analysis.brilliantMovesBlack,
-                goodMoves: analysis.goodMovesBlack,
-                bookMoves: analysis.bookMovesBlack,
-                performanceRating: analysis.performanceRatingBlack,
-            },
-            moves: analysis.positionAnalyses.map(pos => ({
-                moveNumber: pos.moveNumber,
-                halfMove: pos.halfMove,
-                fen: pos.fen,
-                evaluation: pos.evaluation,
-                mateIn: pos.mateIn,
-                bestMove: pos.bestMove,
-                bestMoveUci: pos.bestMoveUci, // UCI format for arrow display
-                playedMove: pos.playedMove,
-                playedMoveUci: pos.playedMoveUci, // UCI format for last move highlight
-                classification: pos.classification.toLowerCase(),
-                centipawnLoss: pos.centipawnLoss,
-                isBlunder: pos.isBlunder,
-                isMistake: pos.isMistake,
-                isInaccuracy: pos.isInaccuracy,
-                isBrilliant: pos.isBrilliant,
-                isGood: pos.isGood,
-                isBest: pos.isBest,
-                pv: pos.pv,
-                depth: pos.depth,
-            })),
+            whiteMetrics,
+            blackMetrics,
+            moves: analysis.positionAnalyses.map(pos => {
+                const white = toWhitePerspective(pos.fen, pos.evaluation, pos.mateIn);
+                return {
+                    moveNumber: pos.moveNumber,
+                    halfMove: pos.halfMove,
+                    fen: pos.fen,
+                    // Raw engine score of `fen`, relative to the side to move (unchanged contract).
+                    evaluation: pos.evaluation,
+                    mateIn: pos.mateIn,
+                    // Same score from white's perspective, and derived win probability.
+                    evaluationWhite: white.evaluationWhite,
+                    mateInWhite: white.mateInWhite,
+                    winProbability: winProbability(white),
+                    fenBefore: pos.fenBefore,
+                    evaluationBefore: pos.evaluationBefore,
+                    mateInBefore: pos.mateInBefore,
+                    candidateLines: pos.candidateLines ?? [],
+                    bestMove: pos.bestMove,
+                    bestMoveUci: pos.bestMoveUci, // UCI format for arrow display
+                    playedMove: pos.playedMove,
+                    playedMoveUci: pos.playedMoveUci, // UCI format for last move highlight
+                    classification: pos.classification.toLowerCase(),
+                    centipawnLoss: pos.centipawnLoss,
+                    isBlunder: pos.isBlunder,
+                    isMistake: pos.isMistake,
+                    isInaccuracy: pos.isInaccuracy,
+                    isBrilliant: pos.isBrilliant,
+                    isGood: pos.isGood,
+                    isBest: pos.isBest,
+                    pv: pos.pv,
+                    depth: pos.depth,
+                };
+            }),
+            insights,
             analysisDepth: analysis.analysisDepth,
             engineVersion: analysis.engineVersion,
             analyzedAt: analysis.analyzedAt.toISOString(),
         };
+    }
+
+    private mapPlatformToString(platform: string): string {
+        const platformMap: Record<string, string> = {
+            CHESS_COM: 'chess.com',
+            LICHESS: 'lichess',
+            MANUAL: 'imported',
+            GOOGLE: 'google',
+        };
+        return platformMap[platform] || platform.toLowerCase();
     }
 
     private mapGameResultToString(result: string): string {
@@ -583,10 +515,21 @@ export class AnalysisController {
     // === HELPER METHODS ===
 
     private mapPositionAnalysis(result: any): PositionAnalysisResponseDto {
+        const evaluation = this.mapEvaluation(result.evaluation);
+        const white = toWhitePerspective(
+            result.fen || '',
+            evaluation.isMate ? null : evaluation.centipawns ?? null,
+            evaluation.isMate ? evaluation.mateIn ?? null : null,
+        );
         return {
             fen: result.fen,
             depth: result.depth,
-            evaluation: this.mapEvaluation(result.evaluation),
+            evaluation,
+            // Additive: same score from white's perspective plus win probability,
+            // so clients never re-derive perspective or probabilities.
+            evaluationWhite: white.evaluationWhite,
+            mateInWhite: white.mateInWhite,
+            winProbability: winProbability(white),
             bestMove: result.bestMove,
             pv: result.pv || [],
             nodes: Number(result.nodes) || 0,
@@ -623,6 +566,13 @@ export class AnalysisController {
             classification: this.mapClassification(move.classification),
             pv: move.pv || [],
             depth: move.depth,
+            candidateLines: (move.candidateLines || []).map((l: any) => ({
+                rank: l.rank,
+                moveUci: l.moveUci,
+                moveSan: l.moveSan,
+                evaluation: this.mapEvaluation(l.evaluation),
+                pv: l.pv || [],
+            })),
         };
     }
 
@@ -641,6 +591,8 @@ export class AnalysisController {
                 bookMoves: 0,
                 totalMoves: 0,
                 performanceRating: 0,
+                greatMoves: 0,
+                missedWins: 0,
             };
         }
         return {
@@ -656,6 +608,8 @@ export class AnalysisController {
             bookMoves: metrics.bookMoves || 0,
             totalMoves: metrics.totalMoves || 0,
             performanceRating: metrics.performanceRating || 0,
+            greatMoves: metrics.greatMoves || 0,
+            missedWins: metrics.missedWins || 0,
         };
     }
 

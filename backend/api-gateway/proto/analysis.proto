@@ -48,8 +48,11 @@ message PositionAnalysis {
 // Position evaluation
 message Evaluation {
   oneof score {
-    int32 centipawns = 1;      // Score in centipawns (positive = white better)
-    int32 mate_in = 2;         // Mate in N moves (positive = white mates, negative = black mates)
+    // NOTE: scores are relative to the SIDE TO MOVE in the evaluated
+    // position (UCI convention), not to white. The API gateway converts them
+    // to white's perspective for clients.
+    int32 centipawns = 1;      // Score in centipawns (positive = side to move better)
+    int32 mate_in = 2;         // Mate in N moves (positive = side to move mates; 0 = side to move is checkmated)
   }
   bool is_mate = 3;            // Whether this is a mate score
 }
@@ -101,6 +104,7 @@ message MoveAnalysis {
   MoveClassification classification = 13; // Move classification
   repeated string pv = 14;     // Principal variation from this position
   int32 depth = 15;            // Depth reached
+  repeated BestMove candidate_lines = 16; // Top engine lines from fen_before (MultiPV), best first
 }
 
 // Move classification enum
@@ -133,6 +137,8 @@ message GameMetrics {
   int32 book_moves = 10;       // Number of book moves
   int32 total_moves = 11;      // Total moves analyzed
   int32 performance_rating = 12; // Estimated performance rating
+  int32 great_moves = 13;      // Number of great ("only") moves
+  int32 missed_wins = 14;      // Number of missed wins
 }
 
 // Request for MultiPV best moves
@@ -154,7 +160,7 @@ message BestMove {
   int32 rank = 1;              // Rank (1 = best, 2 = second best, etc.)
   string move_uci = 2;         // Move in UCI format
   string move_san = 3;         // Move in SAN format (if available)
-  Evaluation evaluation = 4;   // Evaluation after this move
+  Evaluation evaluation = 4;   // Line evaluation, from the side to move in the analyzed position
   repeated string pv = 5;      // Principal variation
 }
 

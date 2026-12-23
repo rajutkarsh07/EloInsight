@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/eloinsight/analysis-service/internal/analyzer"
@@ -157,10 +158,10 @@ func (s *Server) AnalyzeGame(ctx context.Context, req *pb.AnalyzeGameRequest) (*
 		depth = 20
 	}
 
-	result, err := s.analyzer.AnalyzeGame(ctx, req.GameId, req.Pgn, depth, nil)
+	result, err := s.analyzer.AnalyzeGame(ctx, req.GameId, req.Pgn, depth, int(req.MultiPv), nil)
 	if err != nil {
 		s.logger.Error("Game analysis failed", zap.Error(err))
-		return nil, status.Errorf(codes.Internal, "game analysis failed: %v", err)
+		return nil, gameAnalysisError(err)
 	}
 
 	return convertGameAnalysis(result), nil
@@ -184,7 +185,7 @@ func (s *Server) AnalyzeGameStream(req *pb.AnalyzeGameRequest, stream pb.Analysi
 	// Parse to get total moves
 	positions, err := analyzer.ParsePGN(req.Pgn)
 	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "failed to parse PGN: %v", err)
+		return gameAnalysisError(err)
 	}
 	totalMoves := len(positions) - 1
 
@@ -206,7 +207,7 @@ func (s *Server) AnalyzeGameStream(req *pb.AnalyzeGameRequest, stream pb.Analysi
 		}
 	}
 
-	result, err := s.analyzer.AnalyzeGame(stream.Context(), req.GameId, req.Pgn, depth, callback)
+	result, err := s.analyzer.AnalyzeGame(stream.Context(), req.GameId, req.Pgn, depth, int(req.MultiPv), callback)
 	if err != nil {
 		// Send error status
 		stream.Send(&pb.GameAnalysisProgress{
@@ -216,7 +217,7 @@ func (s *Server) AnalyzeGameStream(req *pb.AnalyzeGameRequest, stream pb.Analysi
 			Status:       "error",
 			ErrorMessage: err.Error(),
 		})
-		return status.Errorf(codes.Internal, "game analysis failed: %v", err)
+		return gameAnalysisError(err)
 	}
 
 	// Send completed status with final analysis
@@ -258,32 +259,24 @@ func (s *Server) GetBestMoves(ctx context.Context, req *pb.GetBestMovesRequest) 
 		depth = 20
 	}
 
-	evals, err := s.analyzer.GetBestMoves(ctx, req.Fen, count, depth)
+	if err := engine.ValidateFEN(req.Fen); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid FEN: %v", err)
+	}
+
+	lines, reachedDepth, err := s.analyzer.GetBestMoves(ctx, req.Fen, count, depth)
 	if err != nil {
 		s.logger.Error("GetBestMoves failed", zap.Error(err))
 		return nil, status.Errorf(codes.Internal, "analysis failed: %v", err)
 	}
+	if reachedDepth > 0 {
+		depth = reachedDepth
+	}
 
-	response := &pb.BestMovesResponse{
+	return &pb.BestMovesResponse{
 		Fen:   req.Fen,
 		Depth: int32(depth),
-		Moves: make([]*pb.BestMove, 0, len(evals)),
-	}
-
-	for i, eval := range evals {
-		bestMove := &pb.BestMove{
-			Rank:       int32(i + 1),
-			MoveUci:    "",
-			Evaluation: convertEvaluation(&eval),
-			Pv:         eval.PV,
-		}
-		if len(eval.PV) > 0 {
-			bestMove.MoveUci = eval.PV[0]
-		}
-		response.Moves = append(response.Moves, bestMove)
-	}
-
-	return response, nil
+		Moves: convertCandidateLines(lines),
+	}, nil
 }
 
 // HealthCheck returns the service health status
@@ -291,12 +284,12 @@ func (s *Server) HealthCheck(ctx context.Context, req *pb.HealthCheckRequest) (*
 	stats := s.pool.GetStats()
 
 	return &pb.HealthCheckResponse{
-		Healthy:           stats.Available > 0,
-		Status:            "ok",
-		AvailableWorkers:  int32(stats.Available),
-		TotalWorkers:      int32(stats.Size),
-		StockfishVersion:  stats.StockfishVersion,
-		UptimeSeconds:     int64(stats.Uptime.Seconds()),
+		Healthy:          stats.Available > 0,
+		Status:           "ok",
+		AvailableWorkers: int32(stats.Available),
+		TotalWorkers:     int32(stats.Size),
+		StockfishVersion: stats.StockfishVersion,
+		UptimeSeconds:    int64(stats.Uptime.Seconds()),
 	}, nil
 }
 
@@ -318,21 +311,22 @@ func convertEvaluation(eval *engine.Evaluation) *pb.Evaluation {
 // convertMoveAnalysis converts analyzer move to proto
 func convertMoveAnalysis(move *analyzer.MoveAnalysis) *pb.MoveAnalysis {
 	return &pb.MoveAnalysis{
-		MoveNumber:      int32(move.MoveNumber),
-		Ply:             int32(move.Ply),
-		Color:           move.Color,
-		PlayedMove:      move.PlayedMove,
-		PlayedMoveUci:   move.PlayedMoveUCI,
-		BestMove:        move.BestMove,
-		BestMoveUci:     move.BestMoveUCI,
-		FenBefore:       move.FENBefore,
-		FenAfter:        move.FENAfter,
-		EvalBefore:      convertEvaluation(&move.EvalBefore),
-		EvalAfter:       convertEvaluation(&move.EvalAfter), // FIX: Was missing - now sending evaluation after move
-		CentipawnLoss:   int32(move.CentipawnLoss),
-		Classification:  convertClassification(move.Classification),
-		Pv:              move.PV,
-		Depth:           int32(move.Depth),
+		MoveNumber:     int32(move.MoveNumber),
+		Ply:            int32(move.Ply),
+		Color:          move.Color,
+		PlayedMove:     move.PlayedMove,
+		PlayedMoveUci:  move.PlayedMoveUCI,
+		BestMove:       move.BestMove,
+		BestMoveUci:    move.BestMoveUCI,
+		FenBefore:      move.FENBefore,
+		FenAfter:       move.FENAfter,
+		EvalBefore:     convertEvaluation(&move.EvalBefore),
+		EvalAfter:      convertEvaluation(&move.EvalAfter), // FIX: Was missing - now sending evaluation after move
+		CentipawnLoss:  int32(move.CentipawnLoss),
+		Classification: convertClassification(move.Classification),
+		CandidateLines: convertCandidateLines(move.CandidateLines),
+		Pv:             move.PV,
+		Depth:          int32(move.Depth),
 	}
 }
 
@@ -399,5 +393,38 @@ func convertGameMetrics(metrics *analyzer.GameMetrics) *pb.GameMetrics {
 		BookMoves:         int32(metrics.BookMoves),
 		TotalMoves:        int32(metrics.TotalMoves),
 		PerformanceRating: int32(metrics.PerformanceRating),
+		GreatMoves:        int32(metrics.GreatMoves),
+		MissedWins:        int32(metrics.MissedWins),
 	}
+}
+
+// convertCandidateLines converts analyzer candidate lines to proto BestMoves.
+func convertCandidateLines(lines []analyzer.CandidateLine) []*pb.BestMove {
+	out := make([]*pb.BestMove, 0, len(lines))
+	for i := range lines {
+		l := &lines[i]
+		out = append(out, &pb.BestMove{
+			Rank:       int32(l.Rank),
+			MoveUci:    l.MoveUCI,
+			MoveSan:    l.MoveSAN,
+			Evaluation: convertEvaluation(&l.Eval),
+			Pv:         l.Eval.PV,
+		})
+	}
+	return out
+}
+
+// gameAnalysisError maps analyzer errors to gRPC status codes: unparseable or
+// illegal PGN is the caller's fault (InvalidArgument); cancellation and
+// deadlines are passed through; everything else is Internal.
+func gameAnalysisError(err error) error {
+	switch {
+	case errors.Is(err, analyzer.ErrInvalidPGN):
+		return status.Errorf(codes.InvalidArgument, "%v", err)
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "game analysis cancelled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "game analysis timed out")
+	}
+	return status.Errorf(codes.Internal, "game analysis failed: %v", err)
 }

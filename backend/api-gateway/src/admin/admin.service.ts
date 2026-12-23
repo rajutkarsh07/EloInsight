@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { AnalysisQueueService } from '../analysis/analysis-queue.service';
 import * as bcrypt from 'bcrypt';
 
 const adminUserSelect = {
@@ -52,7 +53,10 @@ const adminSyncJobSelect = {
 
 @Injectable()
 export class AdminService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private analysisQueue: AnalysisQueueService,
+  ) {}
 
   // ==================== DASHBOARD ====================
 
@@ -736,58 +740,18 @@ export class AdminService {
     return job;
   }
 
+  // Job lifecycle changes go through the queue so the BullMQ job and the
+  // AnalysisJob row stay consistent.
   async cancelAnalysisJob(id: string) {
-    const job = await this.prisma.analysisJob.findUnique({ where: { id } });
-    if (!job) {
-      throw new NotFoundException('Analysis job not found');
-    }
-
-    if (!['QUEUED', 'RUNNING'].includes(job.status)) {
-      throw new BadRequestException('Can only cancel queued or running jobs');
-    }
-
-    return this.prisma.analysisJob.update({
-      where: { id },
-      data: { status: 'CANCELLED' },
-    });
+    return this.analysisQueue.cancel(id);
   }
 
   async retryAnalysisJob(id: string) {
-    const job = await this.prisma.analysisJob.findUnique({ where: { id } });
-    if (!job) {
-      throw new NotFoundException('Analysis job not found');
-    }
-
-    if (job.status !== 'FAILED') {
-      throw new BadRequestException('Can only retry failed jobs');
-    }
-
-    return this.prisma.analysisJob.update({
-      where: { id },
-      data: {
-        status: 'QUEUED',
-        errorMessage: null,
-        retryCount: { increment: 1 },
-        analyzedPositions: 0,
-        currentMove: null,
-      },
-    });
+    return this.analysisQueue.retry(id);
   }
 
   async updateAnalysisJobPriority(id: string, priority: number) {
-    const job = await this.prisma.analysisJob.findUnique({ where: { id } });
-    if (!job) {
-      throw new NotFoundException('Analysis job not found');
-    }
-
-    if (priority < 1 || priority > 10) {
-      throw new BadRequestException('Priority must be between 1 and 10');
-    }
-
-    return this.prisma.analysisJob.update({
-      where: { id },
-      data: { priority },
-    });
+    return this.analysisQueue.updatePriority(id, priority);
   }
 
   // ==================== STATISTICS ====================
