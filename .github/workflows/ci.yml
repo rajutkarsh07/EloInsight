@@ -16,6 +16,24 @@ env:
 
 jobs:
   # ==========================================================================
+  # Shared files (Prisma schema copies, gRPC proto copies)
+  # ==========================================================================
+  shared-files:
+    name: Shared files in sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check schema and proto copies
+        run: node scripts/sync-shared-files.mjs --check
+
+  # ==========================================================================
   # Frontend
   # ==========================================================================
   frontend:

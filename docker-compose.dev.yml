@@ -115,6 +115,8 @@ services:
       ANALYSIS_TIMEOUT_MS: "60000"
       GAME_SYNC_SERVICE_HOST: game-sync
       GAME_SYNC_SERVICE_PORT: "14002"
+      # Shared secret for service-to-service calls to game-sync
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-api-key-change-me}
     ports:
       - "14000:14000"
     volumes:
@@ -134,7 +136,7 @@ services:
     image: node:20-alpine
     container_name: eloinsight-game-sync-dev
     working_dir: /app
-    command: sh -c "npm install && npx prisma generate && npm run start:dev"
+    command: sh -c "apk add --no-cache openssl && npm install && npx prisma generate && npm run start:dev"
     environment:
       NODE_ENV: development
       PORT: "14002"
@@ -147,6 +149,8 @@ services:
       CHESS_COM_RATE_LIMIT: "300"
       LICHESS_RATE_LIMIT: "15"
       SYNC_BATCH_SIZE: "50"
+      # Required for /sync/* routes (unset = sync API disabled, cron still runs)
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-api-key-change-me}
     ports:
       - "14002:14002"
     volumes:

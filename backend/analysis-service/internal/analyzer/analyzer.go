@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/eloinsight/analysis-service/internal/engine"
+	"github.com/eloinsight/analysis-service/internal/evaluation"
 	"github.com/eloinsight/analysis-service/internal/pool"
 	"github.com/notnil/chess"
 	"go.uber.org/zap"
@@ -18,18 +20,18 @@ import (
 // PositionCache caches analysis results to avoid re-analyzing common positions
 // This is especially effective for opening positions shared across many games
 type PositionCache struct {
-	mu       sync.RWMutex
-	cache    map[string]cachedEvaluation
-	maxSize  int
-	hits     int64
-	misses   int64
+	mu      sync.RWMutex
+	cache   map[string]cachedEvaluation
+	maxSize int
+	hits    int64
+	misses  int64
 }
 
 type cachedEvaluation struct {
-	evaluation engine.Evaluation
-	bestMove   string
-	depth      int
-	timestamp  time.Time
+	lines     []engine.Evaluation // all MultiPV lines, best first
+	bestMove  string
+	depth     int
+	timestamp time.Time
 }
 
 // NewPositionCache creates a new position cache
@@ -43,50 +45,50 @@ func NewPositionCache(maxSize int) *PositionCache {
 	}
 }
 
-// cacheKey creates a unique key for FEN + depth
-func (c *PositionCache) cacheKey(fen string, depth int) string {
+// cacheKey creates a unique key for FEN + depth + MultiPV
+func (c *PositionCache) cacheKey(fen string, depth, multiPV int) string {
 	// Only use the position part of FEN (first 4 fields) to normalize
 	// This ignores halfmove clock and fullmove number
 	parts := strings.Fields(fen)
 	if len(parts) >= 4 {
-		return fmt.Sprintf("%s %s %s %s|%d", parts[0], parts[1], parts[2], parts[3], depth)
+		return fmt.Sprintf("%s %s %s %s|%d|%d", parts[0], parts[1], parts[2], parts[3], depth, multiPV)
 	}
-	return fmt.Sprintf("%s|%d", fen, depth)
+	return fmt.Sprintf("%s|%d|%d", fen, depth, multiPV)
 }
 
-// Get retrieves a cached evaluation if available
-func (c *PositionCache) Get(fen string, depth int) (engine.Evaluation, string, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	
-	key := c.cacheKey(fen, depth)
-	if cached, ok := c.cache[key]; ok {
-		// Only return if cached depth is >= requested depth
-		if cached.depth >= depth {
-			c.hits++
-			return cached.evaluation, cached.bestMove, true
-		}
+// Get retrieves cached lines if available
+func (c *PositionCache) Get(fen string, depth, multiPV int) ([]engine.Evaluation, string, bool) {
+	c.mu.Lock() // write lock: hit/miss counters are mutated
+	defer c.mu.Unlock()
+
+	key := c.cacheKey(fen, depth, multiPV)
+	if cached, ok := c.cache[key]; ok && cached.depth >= depth {
+		c.hits++
+		return cached.lines, cached.bestMove, true
 	}
 	c.misses++
-	return engine.Evaluation{}, "", false
+	return nil, "", false
 }
 
-// Set stores an evaluation in the cache
-func (c *PositionCache) Set(fen string, depth int, eval engine.Evaluation, bestMove string) {
+// Set stores evaluation lines in the cache
+func (c *PositionCache) Set(fen string, depth, multiPV int, lines []engine.Evaluation, bestMove string) {
+	if len(lines) == 0 {
+		return // never cache a failed / empty search
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	// Simple eviction: if at capacity, remove oldest entries
 	if len(c.cache) >= c.maxSize {
 		c.evictOldest(c.maxSize / 10) // Remove 10% oldest
 	}
-	
-	key := c.cacheKey(fen, depth)
+
+	key := c.cacheKey(fen, depth, multiPV)
 	c.cache[key] = cachedEvaluation{
-		evaluation: eval,
-		bestMove:   bestMove,
-		depth:      depth,
-		timestamp:  time.Now(),
+		lines:     append([]engine.Evaluation(nil), lines...),
+		bestMove:  bestMove,
+		depth:     depth,
+		timestamp: time.Now(),
 	}
 }
 
@@ -95,8 +97,7 @@ func (c *PositionCache) evictOldest(n int) {
 	if n <= 0 || len(c.cache) == 0 {
 		return
 	}
-	
-	// Simple approach: find and remove oldest entries
+
 	type entry struct {
 		key string
 		ts  time.Time
@@ -105,14 +106,8 @@ func (c *PositionCache) evictOldest(n int) {
 	for k, v := range c.cache {
 		entries = append(entries, entry{k, v.timestamp})
 	}
-	
-	// Sort by timestamp (oldest first) - simple bubble for small n
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ts.Before(entries[j].ts) })
 	for i := 0; i < n && i < len(entries); i++ {
-		for j := i + 1; j < len(entries); j++ {
-			if entries[j].ts.Before(entries[i].ts) {
-				entries[i], entries[j] = entries[j], entries[i]
-			}
-		}
 		delete(c.cache, entries[i].key)
 	}
 }
@@ -121,7 +116,7 @@ func (c *PositionCache) evictOldest(n int) {
 func (c *PositionCache) Stats() (size int, hits, misses int64, hitRate float64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	
+
 	size = len(c.cache)
 	hits = c.hits
 	misses = c.misses
@@ -132,50 +127,69 @@ func (c *PositionCache) Stats() (size int, hits, misses int64, hitRate float64) 
 	return
 }
 
-// Thresholds for move classification (in centipawns)
+// Game analysis limits.
 const (
-	BestMoveThreshold      = 10
-	ExcellentMoveThreshold = 25
-	GoodMoveThreshold      = 50
-	InaccuracyThreshold    = 100
-	MistakeThreshold       = 300
-	BlunderThreshold       = 301
+	// DefaultGameMultiPV is the number of candidate lines computed for every
+	// position during game analysis. Two lines are needed to detect "only
+	// moves" (great) and to expose an alternative to the player.
+	DefaultGameMultiPV = 2
+	// MaxGameMultiPV bounds request-supplied MultiPV for game analysis.
+	MaxGameMultiPV = 5
+	// MaxGamePlies bounds the number of half-moves analyzed in one game.
+	MaxGamePlies = 600
 )
+
+// ErrInvalidPGN is returned (wrapped) when the PGN cannot be parsed or replayed.
+var ErrInvalidPGN = errors.New("invalid PGN")
 
 // MoveClassification represents the quality of a move
 type MoveClassification string
 
 const (
-	ClassBrilliant   MoveClassification = "brilliant"
-	ClassGreat       MoveClassification = "great"
-	ClassBest        MoveClassification = "best"
-	ClassExcellent   MoveClassification = "excellent"
-	ClassGood        MoveClassification = "good"
-	ClassBook        MoveClassification = "book"
-	ClassNormal      MoveClassification = "normal"
-	ClassInaccuracy  MoveClassification = "inaccuracy"
-	ClassMistake     MoveClassification = "mistake"
-	ClassBlunder     MoveClassification = "blunder"
-	ClassMissedWin   MoveClassification = "missed_win"
+	ClassBrilliant  MoveClassification = "brilliant"
+	ClassGreat      MoveClassification = "great"
+	ClassBest       MoveClassification = "best"
+	ClassExcellent  MoveClassification = "excellent"
+	ClassGood       MoveClassification = "good"
+	ClassBook       MoveClassification = "book"
+	ClassNormal     MoveClassification = "normal"
+	ClassInaccuracy MoveClassification = "inaccuracy"
+	ClassMistake    MoveClassification = "mistake"
+	ClassBlunder    MoveClassification = "blunder"
+	ClassMissedWin  MoveClassification = "missed_win"
 )
 
-// MoveAnalysis holds analysis for a single move
+// CandidateLine is one engine line (MultiPV entry) for a position.
+// Eval is from the perspective of the side to move in that position.
+type CandidateLine struct {
+	Rank    int
+	MoveUCI string
+	MoveSAN string
+	Eval    engine.Evaluation
+}
+
+// MoveAnalysis holds analysis for a single move.
+//
+// Evaluation perspective: EvalBefore is from the mover's perspective (the
+// mover is to move in FENBefore); EvalAfter is from the opponent's perspective
+// (the opponent is to move in FENAfter).
 type MoveAnalysis struct {
-	MoveNumber      int
-	Ply             int
-	Color           string // "white" or "black"
-	PlayedMove      string // SAN
-	PlayedMoveUCI   string
-	BestMove        string // SAN
-	BestMoveUCI     string
-	FENBefore       string
-	FENAfter        string
-	EvalBefore      engine.Evaluation
-	EvalAfter       engine.Evaluation
-	CentipawnLoss   int
-	Classification  MoveClassification
-	PV              []string
-	Depth           int
+	MoveNumber     int
+	Ply            int
+	Color          string // "white" or "black"
+	PlayedMove     string // SAN
+	PlayedMoveUCI  string
+	BestMove       string // SAN
+	BestMoveUCI    string
+	FENBefore      string
+	FENAfter       string
+	EvalBefore     engine.Evaluation
+	EvalAfter      engine.Evaluation
+	CentipawnLoss  int
+	Classification MoveClassification
+	PV             []string // best line from FENBefore
+	Depth          int
+	CandidateLines []CandidateLine // top engine lines from FENBefore, best first
 }
 
 // GameMetrics holds aggregated metrics for a player
@@ -189,7 +203,9 @@ type GameMetrics struct {
 	ExcellentMoves    int
 	BestMoves         int
 	BrilliantMoves    int
+	GreatMoves        int
 	BookMoves         int
+	MissedWins        int
 	TotalMoves        int
 	PerformanceRating int
 }
@@ -209,12 +225,12 @@ type ProgressCallback func(current, total int, move *MoveAnalysis)
 
 // Analyzer performs chess game analysis
 type Analyzer struct {
-	pool          *pool.Pool
-	logger        *zap.Logger
-	defaultDepth  int
-	maxDepth      int
-	timeout       time.Duration
-	posCache      *PositionCache // Cache for analyzed positions
+	pool         *pool.Pool
+	logger       *zap.Logger
+	defaultDepth int
+	maxDepth     int
+	timeout      time.Duration
+	posCache     *PositionCache // Cache for analyzed positions
 }
 
 // NewAnalyzer creates a new analyzer
@@ -234,28 +250,33 @@ func (a *Analyzer) CacheStats() (size int, hits, misses int64, hitRate float64) 
 	return a.posCache.Stats()
 }
 
-// AnalyzePosition analyzes a single FEN position
-func (a *Analyzer) AnalyzePosition(ctx context.Context, fen string, depth int, multiPV int) (*engine.AnalysisResult, error) {
-	if err := engine.ValidateFEN(fen); err != nil {
-		return nil, err
-	}
-
+func (a *Analyzer) clampDepth(depth int) int {
 	if depth <= 0 {
 		depth = a.defaultDepth
 	}
 	if depth > a.maxDepth {
 		depth = a.maxDepth
 	}
+	return depth
+}
 
-	// For single-PV requests, check cache first
-	if multiPV == 1 {
-		if cachedEval, cachedBestMove, found := a.posCache.Get(fen, depth); found {
-			return &engine.AnalysisResult{
-				Depth:       cachedEval.Depth,
-				BestMove:    cachedBestMove,
-				Evaluations: []engine.Evaluation{cachedEval},
-			}, nil
-		}
+// AnalyzePosition analyzes a single FEN position
+func (a *Analyzer) AnalyzePosition(ctx context.Context, fen string, depth int, multiPV int) (*engine.AnalysisResult, error) {
+	if err := engine.ValidateFEN(fen); err != nil {
+		return nil, err
+	}
+	depth = a.clampDepth(depth)
+	if multiPV <= 0 {
+		multiPV = 1
+	}
+
+	if lines, bestMove, found := a.posCache.Get(fen, depth, multiPV); found {
+		return &engine.AnalysisResult{
+			FEN:         fen,
+			Depth:       lines[0].Depth,
+			BestMove:    bestMove,
+			Evaluations: lines,
+		}, nil
 	}
 
 	eng, err := a.pool.Get(ctx)
@@ -269,11 +290,7 @@ func (a *Analyzer) AnalyzePosition(ctx context.Context, fen string, depth int, m
 		return nil, fmt.Errorf("analysis failed: %w", err)
 	}
 
-	// Cache single-PV results
-	if multiPV == 1 && len(result.Evaluations) > 0 {
-		a.posCache.Set(fen, depth, result.Evaluations[0], result.BestMove)
-	}
-
+	a.posCache.Set(fen, depth, multiPV, result.Evaluations, result.BestMove)
 	return result, nil
 }
 
@@ -286,39 +303,45 @@ type positionWork struct {
 // positionResult represents the result of analyzing a position
 type positionResult struct {
 	index    int
-	eval     engine.Evaluation
+	lines    []engine.Evaluation
 	bestMove string
 	err      error
 }
 
-// AnalyzeGame analyzes a complete game
-// OPTIMIZED: 
-// 1. Evaluations are cached - each position is only analyzed ONCE
-// 2. Uses parallel analysis with multiple engines when available
-// 3. The "after" evaluation of move N is reused as the "before" evaluation of move N+1
-func (a *Analyzer) AnalyzeGame(ctx context.Context, gameID string, pgn string, depth int, callback ProgressCallback) (*GameAnalysis, error) {
+// positionEval is the engine output for one position of a game.
+type positionEval struct {
+	lines    []engine.Evaluation // best first; never empty for a valid result
+	bestMove string
+}
+
+// AnalyzeGame analyzes a complete game.
+//
+//  1. Every position is evaluated exactly once (with multiPV candidate lines);
+//     the evaluation after move N is the evaluation before move N+1.
+//  2. Results are cached across games (common openings).
+//  3. Uncached positions are analyzed in parallel on pooled engines.
+//  4. A position that cannot be evaluated is retried once; if it still fails
+//     the whole analysis fails rather than storing a fabricated evaluation.
+func (a *Analyzer) AnalyzeGame(ctx context.Context, gameID string, pgn string, depth int, multiPV int, callback ProgressCallback) (*GameAnalysis, error) {
 	startTime := time.Now()
-
-	if depth <= 0 {
-		depth = a.defaultDepth
+	depth = a.clampDepth(depth)
+	if multiPV <= 0 {
+		multiPV = DefaultGameMultiPV
 	}
-	if depth > a.maxDepth {
-		depth = a.maxDepth
+	if multiPV > MaxGameMultiPV {
+		multiPV = MaxGameMultiPV
 	}
 
-	// Parse PGN to get positions
 	positions, err := ParsePGN(pgn)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse PGN: %w", err)
+		return nil, err
 	}
-
-	if len(positions) == 0 {
-		return nil, errors.New("no positions found in PGN")
+	if len(positions) < 2 {
+		return nil, fmt.Errorf("%w: no moves found", ErrInvalidPGN)
 	}
 
 	totalMoves := len(positions) - 1 // Exclude starting position
 
-	// Get engine version for results
 	eng, err := a.pool.Get(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get engine: %w", err)
@@ -326,134 +349,66 @@ func (a *Analyzer) AnalyzeGame(ctx context.Context, gameID string, pgn string, d
 	engineVersion := eng.Version()
 	a.pool.Put(eng)
 
-	analysis := &GameAnalysis{
-		GameID:        gameID,
-		Moves:         make([]MoveAnalysis, 0, totalMoves),
-		EngineVersion: engineVersion,
-	}
-
-	// OPTIMIZATION: Pre-analyze all positions once instead of 2x per move
-	evaluations := make([]engine.Evaluation, len(positions))
-	bestMoves := make([]string, len(positions))
-	
-	// Separate cached vs uncached positions
+	evals := make([]positionEval, len(positions))
 	var uncachedWork []positionWork
 	cacheHits := 0
-	
-	a.logger.Info("Starting optimized game analysis",
+
+	a.logger.Info("Starting game analysis",
 		zap.String("gameId", gameID),
 		zap.Int("totalPositions", len(positions)),
-		zap.Int("depth", depth))
+		zap.Int("depth", depth),
+		zap.Int("multiPV", multiPV))
 
-	// First pass: check cache and collect uncached positions
 	for i, pos := range positions {
-		if cachedEval, cachedBestMove, found := a.posCache.Get(pos.FEN, depth); found {
-			evaluations[i] = cachedEval
-			bestMoves[i] = cachedBestMove
-			cacheHits++
-		} else {
-			uncachedWork = append(uncachedWork, positionWork{index: i, fen: pos.FEN})
+		if term, ok := terminalEvaluation(pos.FEN); ok {
+			evals[i] = positionEval{lines: []engine.Evaluation{term}}
+			continue
 		}
+		if lines, bestMove, found := a.posCache.Get(pos.FEN, depth, multiPV); found {
+			evals[i] = positionEval{lines: lines, bestMove: bestMove}
+			cacheHits++
+			continue
+		}
+		uncachedWork = append(uncachedWork, positionWork{index: i, fen: pos.FEN})
 	}
 
 	a.logger.Info("Cache check completed",
 		zap.Int("cacheHits", cacheHits),
 		zap.Int("toAnalyze", len(uncachedWork)))
 
-	// OPTIMIZATION: Parallel analysis of uncached positions
 	if len(uncachedWork) > 0 {
-		// Determine parallelism (use available engines, max 4 for game analysis)
-		numWorkers := a.pool.Available()
-		if numWorkers > 4 {
-			numWorkers = 4
+		failed, err := a.evaluatePositions(ctx, uncachedWork, depth, multiPV, evals, positions, cacheHits, totalMoves, callback)
+		if err != nil {
+			return nil, err
 		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-
-		// Create work and result channels
-		workChan := make(chan positionWork, len(uncachedWork))
-		resultChan := make(chan positionResult, len(uncachedWork))
-
-		// Send all work to channel
-		for _, work := range uncachedWork {
-			workChan <- work
-		}
-		close(workChan)
-
-		// Create worker context
-		workerCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-
-		// Start workers
-		var wg sync.WaitGroup
-		for w := 0; w < numWorkers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				a.analyzeWorker(workerCtx, workChan, resultChan, depth)
-			}()
-		}
-
-		// Close result channel when all workers done
-		go func() {
-			wg.Wait()
-			close(resultChan)
-		}()
-
-		// Collect results and report progress
-		analyzed := cacheHits
-		for result := range resultChan {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
+		if len(failed) > 0 {
+			// One sequential retry for positions that failed (e.g. engine restart).
+			a.logger.Warn("Retrying failed positions", zap.Int("count", len(failed)))
+			stillFailed, err := a.evaluatePositions(ctx, failed, depth, multiPV, evals, positions, -1, totalMoves, nil)
+			if err != nil {
+				return nil, err
 			}
-
-			if result.err == nil {
-				evaluations[result.index] = result.eval
-				bestMoves[result.index] = result.bestMove
-				// Cache the result
-				a.posCache.Set(positions[result.index].FEN, depth, result.eval, result.bestMove)
-			}
-			
-			analyzed++
-			if callback != nil {
-				progress := analyzed
-				if progress > totalMoves {
-					progress = totalMoves
-				}
-				callback(progress, totalMoves, nil)
+			if len(stillFailed) > 0 {
+				return nil, fmt.Errorf("failed to evaluate %d of %d positions", len(stillFailed), len(positions))
 			}
 		}
 	}
 
-	// Build move analyses from evaluations
-	for i := 0; i < len(positions)-1; i++ {
-		pos := positions[i]
-		nextPos := positions[i+1]
-
-		evalBefore := evaluations[i]
-		evalAfter := evaluations[i+1]
-
-		// Skip if we couldn't get evaluation for the before position
-		if evalBefore.Depth == 0 && evalBefore.Centipawns == 0 && !evalBefore.IsMate {
-			continue
-		}
-
-		moveAnalysis := a.createMoveAnalysis(i, pos, nextPos, &evalBefore, &evalAfter, bestMoves[i])
-		analysis.Moves = append(analysis.Moves, moveAnalysis)
-
-		// Call progress callback with completed move analysis
-		if callback != nil {
-			callback(i+1, totalMoves, &moveAnalysis)
+	moves := buildMoveAnalyses(positions, evals)
+	if callback != nil {
+		for i := range moves {
+			callback(i+1, totalMoves, &moves[i])
 		}
 	}
 
-	// Calculate metrics
-	analysis.WhiteMetrics = a.calculateMetrics(analysis.Moves, "white")
-	analysis.BlackMetrics = a.calculateMetrics(analysis.Moves, "black")
-	analysis.TotalTimeMs = time.Since(startTime).Milliseconds()
+	analysis := &GameAnalysis{
+		GameID:        gameID,
+		Moves:         moves,
+		EngineVersion: engineVersion,
+		WhiteMetrics:  calculateMetrics(moves, "white"),
+		BlackMetrics:  calculateMetrics(moves, "black"),
+		TotalTimeMs:   time.Since(startTime).Milliseconds(),
+	}
 
 	a.logger.Info("Game analysis completed",
 		zap.String("gameId", gameID),
@@ -464,12 +419,82 @@ func (a *Analyzer) AnalyzeGame(ctx context.Context, gameID string, pgn string, d
 	return analysis, nil
 }
 
+// evaluatePositions runs the given work on up to 4 pooled engines, writing
+// successful results into evals. Returns the work items that failed.
+// progressBase < 0 disables progress callbacks.
+func (a *Analyzer) evaluatePositions(
+	ctx context.Context,
+	work []positionWork,
+	depth, multiPV int,
+	evals []positionEval,
+	positions []Position,
+	progressBase, totalMoves int,
+	callback ProgressCallback,
+) ([]positionWork, error) {
+	numWorkers := a.pool.Available()
+	if numWorkers > 4 {
+		numWorkers = 4
+	}
+	if numWorkers < 1 {
+		numWorkers = 1
+	}
+	if numWorkers > len(work) {
+		numWorkers = len(work)
+	}
+
+	workChan := make(chan positionWork, len(work))
+	resultChan := make(chan positionResult, len(work))
+	for _, w := range work {
+		workChan <- w
+	}
+	close(workChan)
+
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.analyzeWorker(workerCtx, workChan, resultChan, depth, multiPV)
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(resultChan)
+	}()
+
+	var failed []positionWork
+	analyzed := progressBase
+	for result := range resultChan {
+		if result.err != nil || len(result.lines) == 0 {
+			failed = append(failed, positionWork{index: result.index, fen: positions[result.index].FEN})
+		} else {
+			evals[result.index] = positionEval{lines: result.lines, bestMove: result.bestMove}
+			a.posCache.Set(positions[result.index].FEN, depth, multiPV, result.lines, result.bestMove)
+		}
+
+		if callback != nil && progressBase >= 0 {
+			analyzed++
+			progress := analyzed
+			if progress > totalMoves {
+				progress = totalMoves
+			}
+			callback(progress, totalMoves, nil)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return failed, nil
+}
+
 // analyzeWorker is a goroutine worker that analyzes positions in parallel
-func (a *Analyzer) analyzeWorker(ctx context.Context, work <-chan positionWork, results chan<- positionResult, depth int) {
-	// Get an engine for this worker
+func (a *Analyzer) analyzeWorker(ctx context.Context, work <-chan positionWork, results chan<- positionResult, depth, multiPV int) {
 	eng, err := a.pool.Get(ctx)
 	if err != nil {
-		// Can't get engine, drain work channel with errors
 		for w := range work {
 			results <- positionResult{index: w.index, err: err}
 		}
@@ -478,14 +503,12 @@ func (a *Analyzer) analyzeWorker(ctx context.Context, work <-chan positionWork, 
 	defer a.pool.Put(eng)
 
 	for w := range work {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			results <- positionResult{index: w.index, err: ctx.Err()}
 			continue
-		default:
 		}
 
-		result, err := eng.AnalyzePosition(w.fen, depth, 1)
+		result, err := eng.AnalyzePosition(w.fen, depth, multiPV)
 		if err != nil {
 			a.logger.Warn("Worker failed to analyze position",
 				zap.Int("index", w.index),
@@ -493,165 +516,167 @@ func (a *Analyzer) analyzeWorker(ctx context.Context, work <-chan positionWork, 
 			results <- positionResult{index: w.index, err: err}
 			continue
 		}
+		results <- positionResult{index: w.index, lines: result.Evaluations, bestMove: result.BestMove}
+	}
+}
 
-		pr := positionResult{index: w.index}
-		if len(result.Evaluations) > 0 {
-			pr.eval = result.Evaluations[0]
+// terminalEvaluation returns the evaluation of a game-over position without
+// running the engine: checkmate = side to move is mated ("mate 0"), stalemate
+// and other draws = 0.00.
+func terminalEvaluation(fen string) (engine.Evaluation, bool) {
+	fenOpt, err := chess.FEN(fen)
+	if err != nil {
+		return engine.Evaluation{}, false
+	}
+	pos := chess.NewGame(fenOpt).Position()
+	switch pos.Status() {
+	case chess.Checkmate:
+		mate := 0
+		return engine.Evaluation{IsMate: true, MateIn: &mate}, true
+	case chess.Stalemate:
+		return engine.Evaluation{}, true
+	}
+	return engine.Evaluation{}, false
+}
+
+// buildMoveAnalyses turns per-position engine output into per-move analysis.
+// It is pure (no engine access) so classification can be unit tested.
+// evals[i] must contain at least one line for every i.
+func buildMoveAnalyses(positions []Position, evals []positionEval) []MoveAnalysis {
+	moves := make([]MoveAnalysis, 0, len(positions)-1)
+	standardStart := len(positions) > 0 && positions[0].FEN == chess.StartingPosition().String()
+	inBook := standardStart
+	sans := make([]string, 0, len(positions))
+
+	for i := 0; i < len(positions)-1; i++ {
+		cur, next := positions[i], positions[i+1]
+		before, after := evals[i], evals[i+1]
+		if len(before.lines) == 0 || len(after.lines) == 0 {
+			continue // defensive: AnalyzeGame guarantees non-empty lines
 		}
-		pr.bestMove = result.BestMove
-		results <- pr
+
+		moverIsWhite := sideToMoveIsWhite(cur.FEN)
+		color := "white"
+		if !moverIsWhite {
+			color = "black"
+		}
+
+		sans = append(sans, next.MoveSAN)
+		inBook = inBook && isBookSequence(sans)
+
+		bestLine := before.lines[0]
+		bestMoveUCI := before.bestMove
+		if bestMoveUCI == "" && len(bestLine.PV) > 0 {
+			bestMoveUCI = bestLine.PV[0]
+		}
+
+		var second *engine.Evaluation
+		if len(before.lines) > 1 {
+			second = &before.lines[1]
+		}
+
+		in := classificationInput{
+			Before:        bestLine,
+			SecondBest:    second,
+			After:         after.lines[0],
+			PlayedIsBest:  next.MoveUCI == bestMoveUCI,
+			InBook:        inBook,
+			MaterialDelta: materialDelta(cur.FEN, next.FEN, moverIsWhite, after.lines[0].PV),
+		}
+		class, loss := classify(in)
+
+		moves = append(moves, MoveAnalysis{
+			MoveNumber:     fullMoveNumber(cur.FEN, i),
+			Ply:            i,
+			Color:          color,
+			PlayedMove:     next.MoveSAN,
+			PlayedMoveUCI:  next.MoveUCI,
+			BestMove:       uciToSAN(cur.FEN, bestMoveUCI),
+			BestMoveUCI:    bestMoveUCI,
+			FENBefore:      cur.FEN,
+			FENAfter:       next.FEN,
+			EvalBefore:     bestLine,
+			EvalAfter:      after.lines[0],
+			CentipawnLoss:  loss,
+			Classification: class,
+			PV:             bestLine.PV,
+			Depth:          bestLine.Depth,
+			CandidateLines: candidateLines(cur.FEN, before.lines),
+		})
 	}
+	return moves
 }
 
-// createMoveAnalysis creates analysis for a single move
-func (a *Analyzer) createMoveAnalysis(
-	ply int,
-	currentPos, nextPos Position,
-	evalBefore, evalAfter *engine.Evaluation,
-	bestMoveUCI string,
-) MoveAnalysis {
-	color := "white"
-	if ply%2 == 1 {
-		color = "black"
+func candidateLines(fen string, lines []engine.Evaluation) []CandidateLine {
+	out := make([]CandidateLine, 0, len(lines))
+	for i, l := range lines {
+		c := CandidateLine{Rank: i + 1, Eval: l}
+		if len(l.PV) > 0 {
+			c.MoveUCI = l.PV[0]
+			c.MoveSAN = uciToSAN(fen, l.PV[0])
+		}
+		out = append(out, c)
 	}
-	moveNumber := (ply / 2) + 1
+	return out
+}
 
-	// Convert best move from UCI to SAN
-	bestMoveSAN := a.uciToSAN(currentPos.FEN, bestMoveUCI)
+func sideToMoveIsWhite(fen string) bool {
+	parts := strings.Fields(fen)
+	return len(parts) < 2 || parts[1] == "w"
+}
 
-	// The played move is stored in nextPos (the position AFTER the move was made)
-	analysis := MoveAnalysis{
-		MoveNumber:    moveNumber,
-		Ply:           ply,
-		Color:         color,
-		PlayedMove:    nextPos.MoveSAN,
-		PlayedMoveUCI: nextPos.MoveUCI,
-		BestMove:      bestMoveSAN,
-		BestMoveUCI:   bestMoveUCI,
-		FENBefore:     currentPos.FEN,
-		FENAfter:      nextPos.FEN,
-		EvalBefore:    *evalBefore,
-		Depth:         evalBefore.Depth,
-		PV:            evalBefore.PV,
-	}
-
-	// Store evalAfter if available
-	if evalAfter != nil {
-		analysis.EvalAfter = *evalAfter
-	}
-
-	// Calculate centipawn loss
-	// evalBefore: evaluation from the perspective of the side to move (before the move)
-	// evalAfter: evaluation from the perspective of the opponent (after the move)
-	// Since perspectives flip, we need to account for this in the calculation
-	if evalBefore != nil && evalAfter != nil {
-		if evalBefore.IsMate || evalAfter.IsMate {
-			// Handle mate scenarios
-			if evalBefore.IsMate && evalBefore.MateIn != nil {
-				// Player had mate, check if they kept it
-				if evalAfter.IsMate && evalAfter.MateIn != nil {
-					// Still mate, minimal loss (might have lengthened the mate)
-					analysis.CentipawnLoss = 0
-				} else {
-					// Lost the mate - significant blunder
-					analysis.CentipawnLoss = 500
-				}
-			} else if evalAfter.IsMate && evalAfter.MateIn != nil && *evalAfter.MateIn > 0 {
-				// Opponent now has mate against us - blunder
-				analysis.CentipawnLoss = 500
-			}
-		} else {
-			// Normal centipawn evaluation
-			// evalBefore is from mover's perspective (positive = good for mover)
-			// evalAfter is from opponent's perspective (positive = good for opponent = bad for mover)
-			// So the mover's eval after the move is -evalAfter.Centipawns
-			
-			evalBeforeCP := evalBefore.Centipawns
-			evalAfterCP := -evalAfter.Centipawns // Negate because perspective flipped
-			
-			// Centipawn loss = how much worse the position got for the mover
-			analysis.CentipawnLoss = evalBeforeCP - evalAfterCP
-			
-			// Can't have negative loss (improvement is 0 loss)
-			if analysis.CentipawnLoss < 0 {
-				analysis.CentipawnLoss = 0
-			}
+// fullMoveNumber returns the FEN fullmove number (correct for games that start
+// from a custom position), falling back to ply-based numbering.
+func fullMoveNumber(fen string, ply int) int {
+	parts := strings.Fields(fen)
+	if len(parts) >= 6 {
+		var n int
+		if _, err := fmt.Sscanf(parts[5], "%d", &n); err == nil && n > 0 {
+			return n
 		}
 	}
-
-	// Classify the move (compare played move UCI with best move UCI)
-	analysis.Classification = a.classifyMove(analysis.CentipawnLoss, nextPos.MoveUCI == bestMoveUCI)
-
-	return analysis
+	return ply/2 + 1
 }
 
-// classifyMove classifies a move based on centipawn loss
-func (a *Analyzer) classifyMove(cpLoss int, isBestMove bool) MoveClassification {
-	if isBestMove || cpLoss <= BestMoveThreshold {
-		return ClassBest
-	}
-	if cpLoss <= ExcellentMoveThreshold {
-		return ClassExcellent
-	}
-	if cpLoss <= GoodMoveThreshold {
-		return ClassGood
-	}
-	if cpLoss <= InaccuracyThreshold {
-		return ClassInaccuracy
-	}
-	if cpLoss <= MistakeThreshold {
-		return ClassMistake
-	}
-	return ClassBlunder
-}
-
-// uciToSAN converts a UCI move notation to SAN notation given a FEN position
-func (a *Analyzer) uciToSAN(fen, uciMove string) string {
+// uciToSAN converts a UCI move notation to SAN notation given a FEN position.
+// Returns the UCI string unchanged if it cannot be decoded.
+func uciToSAN(fen, uciMove string) string {
 	if uciMove == "" {
 		return ""
 	}
-
-	// Parse the FEN to get the position
 	fenFunc, err := chess.FEN(fen)
 	if err != nil {
-		a.logger.Warn("Failed to parse FEN for UCI to SAN conversion", zap.String("fen", fen), zap.Error(err))
-		return uciMove // Return UCI as fallback
+		return uciMove
 	}
-
-	game := chess.NewGame(fenFunc)
-	position := game.Position()
-
-	// Decode the UCI move
+	position := chess.NewGame(fenFunc).Position()
 	move, err := chess.UCINotation{}.Decode(position, uciMove)
 	if err != nil {
-		a.logger.Warn("Failed to decode UCI move", zap.String("uci", uciMove), zap.Error(err))
-		return uciMove // Return UCI as fallback
+		return uciMove
 	}
-
-	// Encode to SAN
-	san := chess.AlgebraicNotation{}.Encode(position, move)
-	return san
+	return chess.AlgebraicNotation{}.Encode(position, move)
 }
 
-// calculateMetrics calculates aggregated metrics for a color
-func (a *Analyzer) calculateMetrics(moves []MoveAnalysis, color string) GameMetrics {
+// calculateMetrics calculates aggregated metrics for a color.
+// Accuracy is linear in average centipawn loss, capped at
+// evaluation.MaxCPLossPerMove per move (unchanged from earlier versions so
+// stored accuracies remain comparable).
+func calculateMetrics(moves []MoveAnalysis, color string) GameMetrics {
 	metrics := GameMetrics{}
-
-	var totalCPLoss float64
-	var moveCount int
+	var totalCPLoss, cappedLoss float64
 
 	for _, move := range moves {
 		if move.Color != color {
 			continue
 		}
-
 		metrics.TotalMoves++
 		totalCPLoss += float64(move.CentipawnLoss)
-		moveCount++
+		cappedLoss += math.Min(float64(move.CentipawnLoss), evaluation.MaxCPLossPerMove)
 
 		switch move.Classification {
 		case ClassBrilliant:
 			metrics.BrilliantMoves++
+		case ClassGreat:
+			metrics.GreatMoves++
 		case ClassBest:
 			metrics.BestMoves++
 		case ClassExcellent:
@@ -666,83 +691,60 @@ func (a *Analyzer) calculateMetrics(moves []MoveAnalysis, color string) GameMetr
 			metrics.Mistakes++
 		case ClassBlunder:
 			metrics.Blunders++
+		case ClassMissedWin:
+			metrics.MissedWins++
 		}
 	}
 
-	if moveCount > 0 {
-		metrics.ACPL = totalCPLoss / float64(moveCount)
-		// Calculate accuracy: 100 - (loss / max_loss * 100)
-		// Cap loss at 500 per move for accuracy calculation
-		cappedLoss := math.Min(totalCPLoss, float64(moveCount)*500)
-		maxLoss := float64(moveCount) * 500
-		metrics.Accuracy = 100 - (cappedLoss/maxLoss)*100
+	if metrics.TotalMoves > 0 {
+		n := float64(metrics.TotalMoves)
+		metrics.ACPL = totalCPLoss / n
+		metrics.Accuracy = 100 - (cappedLoss/(n*evaluation.MaxCPLossPerMove))*100
 		metrics.Accuracy = math.Max(0, math.Min(100, metrics.Accuracy))
 	} else {
 		metrics.Accuracy = 100
 	}
-
 	return metrics
 }
 
 // Position represents a chess position in a game
 type Position struct {
 	FEN     string
-	MoveSAN string
+	MoveSAN string // move that led to this position (empty for the start)
 	MoveUCI string
 }
 
-// ParsePGN parses a PGN and returns the list of positions with proper FEN strings
-// Handles both Chess.com format (full PGN with headers) and Lichess format (moves only)
+// ParsePGN parses a PGN and returns every position of the mainline, starting
+// with the initial position (the [FEN] tag's position if present).
+// Handles both Chess.com format (full PGN with headers) and Lichess format (moves only).
+// Errors wrap ErrInvalidPGN.
 func ParsePGN(pgn string) ([]Position, error) {
-	positions := make([]Position, 0)
-
-	// Clean the PGN - handle Lichess format (moves only, no headers)
 	cleanedPGN := cleanPGNForParsing(pgn)
 
-	// Use the chess library to parse PGN
-	reader := strings.NewReader(cleanedPGN)
-	pgnReader, err := chess.PGN(reader)
+	pgnReader, err := chess.PGN(strings.NewReader(cleanedPGN))
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse PGN: %w", err)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPGN, err)
 	}
-
 	game := chess.NewGame(pgnReader)
 
-	// Add starting position
-	positions = append(positions, Position{
-		FEN:     chess.StartingPosition().String(),
-		MoveSAN: "",
-		MoveUCI: "",
-	})
-
-	// Get all positions from the game
-	moveHistory := game.Moves()
-
-	// Create a new game to replay moves and track FEN at each position
-	replayGame := chess.NewGame()
-
-	for _, move := range moveHistory {
-		// Get move in SAN and UCI notation
-		moveSAN := chess.AlgebraicNotation{}.Encode(replayGame.Position(), move)
-		moveUCI := move.String()
-
-		// Make the move
-		err := replayGame.Move(move)
-		if err != nil {
-			return nil, fmt.Errorf("failed to replay move %s: %w", moveSAN, err)
-		}
-
-		// Get FEN after the move
-		fenAfter := replayGame.Position().String()
-
-		// Store position with the move that was played
-		positions = append(positions, Position{
-			FEN:     fenAfter,
-			MoveSAN: moveSAN,
-			MoveUCI: moveUCI,
-		})
+	moves := game.Moves()
+	gamePositions := game.Positions() // len(moves)+1, includes the start position
+	if len(gamePositions) != len(moves)+1 {
+		return nil, fmt.Errorf("%w: inconsistent move list", ErrInvalidPGN)
+	}
+	if len(moves) > MaxGamePlies {
+		return nil, fmt.Errorf("%w: game has %d plies (max %d)", ErrInvalidPGN, len(moves), MaxGamePlies)
 	}
 
+	positions := make([]Position, 0, len(gamePositions))
+	positions = append(positions, Position{FEN: gamePositions[0].String()})
+	for i, move := range moves {
+		positions = append(positions, Position{
+			FEN:     gamePositions[i+1].String(),
+			MoveSAN: chess.AlgebraicNotation{}.Encode(gamePositions[i], move),
+			MoveUCI: move.String(),
+		})
+	}
 	return positions, nil
 }
 
@@ -753,14 +755,11 @@ func cleanPGNForParsing(pgn string) string {
 	// Check if it's a Lichess-style PGN (just moves, no headers)
 	// Lichess format: "e4 c5 Nf3 Nc6 Bb5..."
 	if !strings.Contains(pgn, "[") {
-		// No headers, this is likely Lichess format - add minimal headers
-		// Convert space-separated moves to numbered moves
 		moves := strings.Fields(pgn)
 		if len(moves) == 0 {
 			return pgn
 		}
 
-		// Build a proper PGN with move numbers
 		var builder strings.Builder
 		builder.WriteString("[Event \"?\"]\n")
 		builder.WriteString("[Site \"?\"]\n")
@@ -773,10 +772,8 @@ func cleanPGNForParsing(pgn string) string {
 		moveNum := 1
 		for i, move := range moves {
 			if i%2 == 0 {
-				// White's move
 				builder.WriteString(fmt.Sprintf("%d. %s ", moveNum, move))
 			} else {
-				// Black's move
 				builder.WriteString(fmt.Sprintf("%s ", move))
 				moveNum++
 			}
@@ -789,35 +786,17 @@ func cleanPGNForParsing(pgn string) string {
 	return pgn
 }
 
-// GetBestMoves returns the top N moves for a position
-func (a *Analyzer) GetBestMoves(ctx context.Context, fen string, count int, depth int) ([]engine.Evaluation, error) {
-	if err := engine.ValidateFEN(fen); err != nil {
-		return nil, err
-	}
-
+// GetBestMoves returns the top N candidate lines for a position, with SAN.
+func (a *Analyzer) GetBestMoves(ctx context.Context, fen string, count int, depth int) ([]CandidateLine, int, error) {
 	if count < 1 {
 		count = 1
 	}
 	if count > 10 {
 		count = 10
 	}
-	if depth <= 0 {
-		depth = a.defaultDepth
-	}
-	if depth > a.maxDepth {
-		depth = a.maxDepth
-	}
-
-	eng, err := a.pool.Get(ctx)
+	result, err := a.AnalyzePosition(ctx, fen, depth, count)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get engine: %w", err)
+		return nil, 0, err
 	}
-	defer a.pool.Put(eng)
-
-	result, err := eng.AnalyzePosition(fen, depth, count)
-	if err != nil {
-		return nil, fmt.Errorf("analysis failed: %w", err)
-	}
-
-	return result.Evaluations, nil
+	return candidateLines(fen, result.Evaluations), result.Depth, nil
 }
