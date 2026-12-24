@@ -771,7 +771,7 @@ export class AdminService {
     });
   }
 
-  async recalculateStatistics(userId: string) {
+  async recalculateStatistics(_userId: string) {
     // This would trigger a background job to recalculate statistics
     // For now, just return success
     return { success: true, message: 'Statistics recalculation queued' };

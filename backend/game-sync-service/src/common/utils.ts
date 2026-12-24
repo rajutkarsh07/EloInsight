@@ -4,7 +4,7 @@ import { detectOpeningFromMoves } from './openings';
 /**
  * Parse time control string to determine time class
  */
-export function parseTimeClass(timeControl: string, platform: 'chess.com' | 'lichess'): TimeClass {
+export function parseTimeClass(timeControl: string, _platform: 'chess.com' | 'lichess'): TimeClass {
     if (!timeControl) return TimeClass.RAPID;
 
     // Handle daily/correspondence
@@ -104,7 +104,7 @@ export function parseEcoFromPgn(pgn: string): { eco?: string; name?: string } {
         if (ecoUrlMatch) {
             const url = ecoUrlMatch[1];
             // Extract opening name from URL: .../openings/Sicilian-Defense-Open-...
-            const openingFromUrl = url.match(/openings\/([^\/\?]+)/);
+            const openingFromUrl = url.match(/openings\/([^/?]+)/);
             if (openingFromUrl) {
                 // Convert URL format to readable name: "Sicilian-Defense-Open" -> "Sicilian Defense Open"
                 name = openingFromUrl[1]

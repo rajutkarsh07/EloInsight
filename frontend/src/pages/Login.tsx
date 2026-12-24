@@ -8,18 +8,18 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1';
 
 const Login = () => {
     const [searchParams] = useSearchParams();
-    const [error, setError] = useState('');
+    // OAuth callbacks redirect here with ?error=...
+    const oauthError = searchParams.get('error') ?? '';
+    const [error, setError] = useState(oauthError);
     const [lichessLoading, setLichessLoading] = useState(false);
     const [googleLoading, setGoogleLoading] = useState(false);
 
     // Check for error from OAuth callback
     useEffect(() => {
-        const errorParam = searchParams.get('error');
-        if (errorParam) {
-            setError(errorParam);
-            toast.error(`❌ ${errorParam}`);
+        if (oauthError) {
+            toast.error(`❌ ${oauthError}`);
         }
-    }, [searchParams]);
+    }, [oauthError]);
 
     const handleLichessLogin = () => {
         setLichessLoading(true);

@@ -191,7 +191,7 @@ const ChessMemoryTraining = () => {
         setUserPosition(prev => ({ ...prev, [square]: piece }));
         if (mode === 'normal') {
             setRemainingPieces(prev => {
-                let next = [...prev];
+                const next = [...prev];
                 if (existing) next.push(existing);
                 const i = next.indexOf(piece);
                 if (i >= 0) next.splice(i, 1);
@@ -250,7 +250,6 @@ const ChessMemoryTraining = () => {
         return Object.entries(grouped).map(([piece, count]) => ({ piece, count }));
     }, [phase, mode, colorFilter, remainingPieces]);
 
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     function handleSquareClick(args: { piece: { pieceType: string } | null; square: string }) {
         if (phase !== 'recall') return;
         if (skipNextClickRef.current) {
@@ -284,7 +283,6 @@ const ChessMemoryTraining = () => {
         }
     }
 
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     function handlePieceDrop(args: {
         piece: { isSparePiece: boolean; position: string; pieceType: string };
         sourceSquare: string;

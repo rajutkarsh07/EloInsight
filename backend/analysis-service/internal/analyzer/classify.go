@@ -5,9 +5,10 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/notnil/chess"
+
 	"github.com/eloinsight/analysis-service/internal/engine"
 	"github.com/eloinsight/analysis-service/internal/evaluation"
-	"github.com/notnil/chess"
 )
 
 // Classification tuning constants. Centipawn thresholds for best..blunder are
@@ -15,7 +16,7 @@ import (
 const (
 	// EvalClampCP bounds every score (including normalized mate scores) before
 	// computing centipawn loss, so mate scores (~10000) cannot produce absurd
-	// losses and "still totally winning" moves are not penalised.
+	// losses and "still totally winning" moves are not penalized.
 	EvalClampCP = 1000
 
 	// GreatMoveGapCP: the played best move is "great" when the second-best

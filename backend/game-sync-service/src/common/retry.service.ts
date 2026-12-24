@@ -9,14 +9,6 @@ export interface RetryOptions {
     shouldRetry?: (error: Error) => boolean;
 }
 
-const DEFAULT_RETRY_OPTIONS: RetryOptions = {
-    maxRetries: 3,
-    delayMs: 1000,
-    multiplier: 2,
-    maxDelayMs: 30000,
-    shouldRetry: () => true,
-};
-
 /**
  * Retry service with exponential backoff
  */

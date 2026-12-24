@@ -159,7 +159,7 @@ const GamesList = () => {
         if (user?.chessComUsername) usernames.push(user.chessComUsername.toLowerCase());
         if (user?.lichessUsername) usernames.push(user.lichessUsername.toLowerCase());
         return usernames;
-    }, [user?.username, user?.chessComUsername, user?.lichessUsername]);
+    }, [user]);
 
     // Format time control to standard chess notation (e.g., "3+2", "10+0")
     // Chess.com uses seconds (180+2), Lichess already uses minutes (3+2)
@@ -399,7 +399,7 @@ const GamesList = () => {
                 if (response.ok) {
                     console.log(`Analysis completed for game ${gameId}`);
                     // Update game status when done (store dbId, don't overwrite external id)
-                    updateGame(externalIdForCallback, { analysisStatus: 'completed', dbId: gameId } as any);
+                    updateGame(externalIdForCallback, { analysisStatus: 'completed', dbId: gameId });
                     toast.success('✅ Analysis complete!', {
                         description: `${game.whitePlayer} vs ${game.blackPlayer}`,
                         duration: 14000,
@@ -422,7 +422,7 @@ const GamesList = () => {
             });
 
             // Update game in context cache to show processing (don't overwrite ID!)
-            updateGame(game.id, { analysisStatus: 'processing', dbId: gameId } as any);
+            updateGame(game.id, { analysisStatus: 'processing', dbId: gameId });
 
             // Show toast that analysis started
             toast.info('🔄 Analysis started', {

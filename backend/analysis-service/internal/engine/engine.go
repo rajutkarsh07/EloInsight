@@ -419,8 +419,9 @@ func (e *Engine) Close() error {
 	e.ready = false
 
 	if e.stdin != nil {
-		e.stdin.Write([]byte("quit\n"))
-		e.stdin.Close()
+		// Best effort: the engine may already be gone, and Kill below covers it.
+		_, _ = e.stdin.Write([]byte("quit\n"))
+		_ = e.stdin.Close()
 	}
 
 	if e.cmd != nil && e.cmd.Process != nil {
@@ -435,7 +436,7 @@ func (e *Engine) Close() error {
 			// Process exited
 		case <-time.After(2 * time.Second):
 			// Force kill if it doesn't exit
-			e.cmd.Process.Kill()
+			_ = e.cmd.Process.Kill()
 		}
 	}
 

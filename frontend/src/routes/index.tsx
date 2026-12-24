@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, Outlet, useRoutes } from 'react-router-dom';
+import { Navigate, Outlet, useRoutes } from 'react-router-dom';
 import MainLayout from '../components/layout/MainLayout';
 import Login from '../pages/Login';
 import Signup from '../pages/Signup';
@@ -118,6 +118,3 @@ const routeConfig = [
 export const AppRoutes = () => {
     return useRoutes(routeConfig);
 };
-
-// Also export router for RouterProvider usage
-export const router = createBrowserRouter(routeConfig);

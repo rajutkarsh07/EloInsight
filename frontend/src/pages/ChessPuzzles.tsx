@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Chessboard } from 'react-chessboard';
-import { Chess } from 'chess.js';
+import { Chess, type Square } from 'chess.js';
 import {
     Puzzle, Play, RotateCw, Flame, Trophy, Lightbulb, SkipForward,
     Upload, Filter, ChevronDown, ChevronUp, Timer, Target,
@@ -122,7 +122,7 @@ function saveImportedPuzzles(puzzles: PuzzleData[]): { saved: boolean; reason?: 
         }
         localStorage.setItem(PUZZLES_KEY, json);
         return { saved: true };
-    } catch (err) {
+    } catch {
         return { saved: false, reason: 'localStorage quota exceeded. Puzzles are loaded for this session only.' };
     }
 }
@@ -240,6 +240,11 @@ const ChessPuzzles = () => {
 
     // ─── Puzzle Loading ──────────────────────────────────────────────────
 
+    // loadPuzzle falls back to loadNextPuzzle when a puzzle's FEN is invalid.
+    // loadNextPuzzle depends on loadPuzzle, so reach it through a ref to always
+    // call the latest version (with current filters) instead of a stale closure.
+    const loadNextPuzzleRef = useRef<() => void>(() => { });
+
     const loadPuzzle = useCallback((puzzle: PuzzleData) => {
         try {
             const newGame = new Chess(puzzle.fen);
@@ -260,9 +265,9 @@ const ChessPuzzles = () => {
             setPuzzleState('playing');
         } catch {
             console.error('Failed to load puzzle:', puzzle.id);
-            loadNextPuzzle();
+            loadNextPuzzleRef.current();
         }
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    }, []);
 
     const loadNextPuzzle = useCallback(() => {
         if (filteredPuzzles.length === 0) {
@@ -276,11 +281,15 @@ const ChessPuzzles = () => {
         loadPuzzle(puzzle);
     }, [filteredPuzzles, solvedPuzzleIds, loadPuzzle]);
 
+    useEffect(() => {
+        loadNextPuzzleRef.current = loadNextPuzzle;
+    }, [loadNextPuzzle]);
+
     // ─── Move Handling ───────────────────────────────────────────────────
 
     const playOpponentMoves = useCallback(
         (currentGame: Chess, startIndex: number, puzzle: PuzzleData) => {
-            let idx = startIndex;
+            const idx = startIndex;
 
             if (idx >= puzzle.moves.length) {
                 setPuzzleState('success');
@@ -443,7 +452,7 @@ const ChessPuzzles = () => {
                 }
 
                 const testGame = new Chess(game.fen());
-                const selectedPiece = testGame.get(selectedSquare as any);
+                const selectedPiece = testGame.get(selectedSquare as Square);
                 if (!selectedPiece) {
                     setSelectedSquare(null);
                     return;
