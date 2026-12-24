@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance, AxiosError, type InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1';
+import { API_BASE_URL } from '../config';
 
 class ApiClient {
     private client: AxiosInstance;

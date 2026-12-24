@@ -3,8 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { cn } from '../lib/utils';
 import { AlertCircle, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
+import { API_BASE_URL } from '../config';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1';
 
 const Login = () => {
     const [searchParams] = useSearchParams();
@@ -24,13 +24,13 @@ const Login = () => {
     const handleLichessLogin = () => {
         setLichessLoading(true);
         setError('');
-        window.location.href = `${API_URL}/auth/lichess/login`;
+        window.location.href = `${API_BASE_URL}/auth/lichess/login`;
     };
 
     const handleGoogleLogin = () => {
         setGoogleLoading(true);
         setError('');
-        window.location.href = `${API_URL}/auth/google/login`;
+        window.location.href = `${API_BASE_URL}/auth/google/login`;
     };
 
     return (
