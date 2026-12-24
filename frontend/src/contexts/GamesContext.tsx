@@ -143,7 +143,8 @@ export const GamesProvider = ({ children }: { children: ReactNode }) => {
         try {
             setSyncing(true);
             setError('');
-            await apiClient.post('/games/sync', { platform: 'chess.com' });
+            // No platform: the backend syncs every linked account (Chess.com and Lichess).
+            await apiClient.post('/games/sync', {});
 
             // Clear cache and refetch
             setCache({});
