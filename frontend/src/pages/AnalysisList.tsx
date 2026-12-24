@@ -4,6 +4,7 @@ import { BarChart3, Eye, RotateCw, Target, TrendingUp, CheckCircle2, Filter, X, 
 import { apiClient } from '../services/apiClient';
 import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
+import { averageUserAccuracy } from '../lib/averageAccuracy';
 
 interface Filters {
     platform: string;
@@ -157,6 +158,11 @@ const AnalysisList = () => {
     }, [games]);
 
     const hasActiveFilters = Object.values(filters).some(v => v !== 'all');
+
+    const avgAccuracy = useMemo(
+        () => averageUserAccuracy(games, [user?.username, user?.chessComUsername, user?.lichessUsername]),
+        [games, user],
+    );
 
     // Apply client-side filters and sorting
     const filteredGames = useMemo(() => {
@@ -339,18 +345,7 @@ const AnalysisList = () => {
                             <div>
                                 <p className="text-sm text-muted-foreground">Avg. Accuracy</p>
                                 <p className="text-2xl font-bold">
-                                    {(games.reduce((sum, g) => {
-                                        if (!g.analysis) return sum;
-                                        // Determine which color the user played
-                                        const usernames = [
-                                            user?.username?.toLowerCase(),
-                                            user?.chessComUsername?.toLowerCase(),
-                                            user?.lichessUsername?.toLowerCase()
-                                        ].filter(Boolean);
-                                        const isUserWhite = usernames.some(u => g.whitePlayer.toLowerCase() === u);
-                                        const acc = isUserWhite ? g.analysis.accuracyWhite : g.analysis.accuracyBlack;
-                                        return sum + (acc || 0);
-                                    }, 0) / games.filter(g => g.analysis).length || 0).toFixed(1)}%
+                                    {avgAccuracy === null ? '—' : `${avgAccuracy.toFixed(1)}%`}
                                 </p>
                             </div>
                         </div>
