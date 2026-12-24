@@ -28,6 +28,8 @@ model User {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz
+  /// Validated Chess.com username changes so far (capped, see AuthService)
+  chessComUsernameChangesUsed Int @default(0) @map("chess_com_username_changes_used")
 
   // Relations
   profile           UserProfile?

@@ -1,15 +1,92 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Save, CheckCircle, AlertCircle, RefreshCw, ExternalLink, Shield, ShieldCheck, Unlink } from 'lucide-react';
+import { isAxiosError } from 'axios';
+import { toast } from 'sonner';
+import { Save, CheckCircle, AlertCircle, RefreshCw, ExternalLink, Shield, ShieldCheck, Unlink, Lock, Pencil, AlertTriangle } from 'lucide-react';
 import { authService } from '../services/authService';
 import { apiClient } from '../services/apiClient';
+import { Dialog } from '../components/Dialog';
 import { cn } from '../lib/utils';
+import type { User } from '../types/api';
+
+/** Must match CHESS_COM_USERNAME_CHANGE_LIMIT in the API gateway. */
+const CHESS_COM_CHANGE_LIMIT = 2;
 
 interface LinkedAccounts {
     chessCom: string;
     lichess: string;
     lichessVerified: boolean;
     chessComVerified: boolean;
+    chessComChangesRemaining: number;
+}
+
+const toAccounts = (user: User): LinkedAccounts => ({
+    chessCom: user.chessComUsername || '',
+    lichess: user.lichessUsername || '',
+    lichessVerified: user.lichessVerified || false,
+    chessComVerified: user.chessComVerified || false,
+    chessComChangesRemaining: user.chessComUsernameChangesRemaining ?? CHESS_COM_CHANGE_LIMIT,
+});
+
+const changesLabel = (n: number) => `${n} change${n === 1 ? '' : 's'} remaining`;
+
+function apiErrorMessage(err: unknown, fallback: string): string {
+    if (isAxiosError(err)) {
+        const message = (err.response?.data as { message?: unknown } | undefined)?.message;
+        if (typeof message === 'string') return message;
+        if (Array.isArray(message) && typeof message[0] === 'string') return message[0];
+    }
+    return err instanceof Error ? err.message : fallback;
+}
+
+function ConfirmChessComChange({ newUsername, remaining, onCancel, onConfirm, saving }: {
+    newUsername: string;
+    remaining: number;
+    onCancel: () => void;
+    onConfirm: () => void;
+    saving: boolean;
+}) {
+    const titleId = useId();
+    return (
+        <Dialog
+            onClose={saving ? () => { } : onCancel}
+            labelledBy={titleId}
+            className="w-full max-w-md bg-card border rounded-xl shadow-2xl p-6 space-y-4 animate-scale-in"
+        >
+            <h2 id={titleId} className="text-lg font-semibold flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-amber-500" aria-hidden="true" />
+                Confirm Chess.com Username Change
+            </h2>
+            <p className="text-sm">
+                You are about to change your Chess.com username to: <strong className="break-all">{newUsername}</strong>
+            </p>
+            <ul className="text-sm text-muted-foreground space-y-1.5 list-disc pl-5">
+                <li>You have {remaining} change{remaining === 1 ? '' : 's'} remaining</li>
+                <li>This action cannot be undone</li>
+                <li>All previously synced games will remain, new syncs will use the updated username</li>
+                <li>If this is your last change, the username will be permanently locked</li>
+            </ul>
+            <div className="flex justify-end gap-3 pt-2">
+                <button
+                    type="button"
+                    onClick={onCancel}
+                    disabled={saving}
+                    className="h-10 px-4 rounded-md border text-sm font-medium hover:bg-accent disabled:opacity-50"
+                >
+                    Cancel
+                </button>
+                <button
+                    type="button"
+                    onClick={onConfirm}
+                    disabled={saving}
+                    className="h-10 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50 inline-flex items-center gap-2"
+                >
+                    {saving && <RefreshCw className="animate-spin h-4 w-4" aria-hidden="true" />}
+                    Confirm Change
+                </button>
+            </div>
+        </Dialog>
+    );
 }
 
 const Settings = () => {
@@ -19,7 +96,11 @@ const Settings = () => {
         lichess: '',
         lichessVerified: false,
         chessComVerified: false,
+        chessComChangesRemaining: CHESS_COM_CHANGE_LIMIT,
     });
+    const [editingChessCom, setEditingChessCom] = useState(false);
+    const [chessComDraft, setChessComDraft] = useState('');
+    const [confirmingChessCom, setConfirmingChessCom] = useState(false);
     const [loading, setLoading] = useState(false);
     const [connectingLichess, setConnectingLichess] = useState(false);
     const [disconnectingLichess, setDisconnectingLichess] = useState(false);
@@ -30,12 +111,7 @@ const Settings = () => {
         const fetchProfile = async () => {
             try {
                 const user = await authService.getCurrentUser();
-                setAccounts({
-                    chessCom: user.chessComUsername || '',
-                    lichess: user.lichessUsername || '',
-                    lichessVerified: user.lichessVerified || false,
-                    chessComVerified: user.chessComVerified || false,
-                });
+                setAccounts(toAccounts(user));
             } catch (err) {
                 console.error('Failed to load profile', err);
             }
@@ -59,41 +135,57 @@ const Settings = () => {
             // Clear query params
             setSearchParams({});
             // Refresh user data
-            authService.getCurrentUser().then(user => {
-                setAccounts({
-                    chessCom: user.chessComUsername || '',
-                    lichess: user.lichessUsername || '',
-                    lichessVerified: user.lichessVerified || false,
-                    chessComVerified: user.chessComVerified || false,
-                });
-            });
+            authService.getCurrentUser().then(user => setAccounts(toAccounts(user)));
         } else if (lichessStatus === 'error') {
             setError(message || 'Failed to connect Lichess account');
             setSearchParams({});
         }
     }, [searchParams, setSearchParams]);
 
-    const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setAccounts({ ...accounts, [e.target.name]: e.target.value });
+    const chessComLocked = accounts.chessComChangesRemaining <= 0;
+
+    const startEditingChessCom = () => {
+        setChessComDraft(accounts.chessCom);
+        setEditingChessCom(true);
         setSuccess('');
         setError('');
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
+    const cancelEditingChessCom = () => {
+        setEditingChessCom(false);
+        setConfirmingChessCom(false);
+    };
+
+    const handleChessComSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        const next = chessComDraft.trim();
+        // Same username (or empty): nothing to change, no API call.
+        if (!next || next.toLowerCase() === accounts.chessCom.toLowerCase()) {
+            setEditingChessCom(false);
+            return;
+        }
+        setConfirmingChessCom(true);
+    };
+
+    const confirmChessComChange = async () => {
         setLoading(true);
-        setSuccess('');
         setError('');
-
         try {
-            await authService.updateProfile({
-                chessComUsername: accounts.chessCom,
-                // Lichess can only be set via OAuth, not manually
-            });
-
-            setSuccess('Settings saved successfully');
+            const user = await authService.updateProfile({ chessComUsername: chessComDraft.trim() });
+            const updated = toAccounts(user);
+            setAccounts(updated);
+            setEditingChessCom(false);
+            setConfirmingChessCom(false);
+            toast.success(`Chess.com username updated. ${updated.chessComChangesRemaining} change(s) remaining.`);
         } catch (err) {
-            setError(err instanceof Error ? err.message : 'Failed to save settings');
+            setConfirmingChessCom(false);
+            const message = apiErrorMessage(err, 'Failed to update Chess.com username');
+            toast.error(message);
+            setError(message);
+            if (isAxiosError(err) && err.response?.status === 403) {
+                setAccounts(prev => ({ ...prev, chessComChangesRemaining: 0 }));
+                setEditingChessCom(false);
+            }
         } finally {
             setLoading(false);
         }
@@ -166,7 +258,7 @@ const Settings = () => {
                         </div>
                     )}
 
-                    <form onSubmit={handleSubmit} className="space-y-6">
+                    <div className="space-y-6">
                         {/* Chess.com Section */}
                         <div className="space-y-3">
                             <div className="flex items-center justify-between">
@@ -185,17 +277,78 @@ const Settings = () => {
                                     </span>
                                 )}
                             </div>
-                            <input
-                                id="chessCom"
-                                name="chessCom"
-                                className="flex h-10 w-full rounded-md border border-input bg-background/50 px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                                placeholder="e.g. magnuscarlsen"
-                                value={accounts.chessCom}
-                                onChange={handleChange}
-                            />
-                            <p className="text-xs text-muted-foreground">
-                                <CheckCircle size={12} className="inline mr-1 text-green-500" />
-                                Chess.com uses a public API - just enter your username to sync games.
+                            {editingChessCom ? (
+                                <form onSubmit={handleChessComSubmit} className="flex items-center gap-2">
+                                    <input
+                                        id="chessCom"
+                                        name="chessCom"
+                                        autoFocus
+                                        className="flex h-10 w-full rounded-md border border-input bg-background/50 px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                                        placeholder="e.g. magnuscarlsen"
+                                        value={chessComDraft}
+                                        onChange={e => setChessComDraft(e.target.value)}
+                                        maxLength={25}
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={loading}
+                                        className="inline-flex items-center gap-2 h-10 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50"
+                                    >
+                                        <Save size={16} aria-hidden="true" />
+                                        Save
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={cancelEditingChessCom}
+                                        className="h-10 px-3 rounded-md border text-sm font-medium hover:bg-accent"
+                                    >
+                                        Cancel
+                                    </button>
+                                </form>
+                            ) : (
+                                <div className="flex items-center gap-3">
+                                    <div
+                                        id="chessCom"
+                                        className="flex-1 flex h-10 items-center rounded-md border border-input bg-background/50 px-3 py-2 text-sm"
+                                    >
+                                        {accounts.chessCom
+                                            ? <span className="font-medium">{accounts.chessCom}</span>
+                                            : <span className="text-muted-foreground">Not linked</span>}
+                                    </div>
+                                    <span
+                                        className="inline-flex"
+                                        title={chessComLocked ? `You've used all ${CHESS_COM_CHANGE_LIMIT} username changes` : undefined}
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={startEditingChessCom}
+                                            disabled={chessComLocked}
+                                            aria-label={accounts.chessCom ? 'Edit Chess.com username' : 'Link Chess.com username'}
+                                            className="inline-flex items-center gap-2 h-10 px-3 rounded-md border text-sm font-medium hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                                        >
+                                            {chessComLocked ? <Lock size={16} aria-hidden="true" /> : <Pencil size={16} aria-hidden="true" />}
+                                            {accounts.chessCom ? 'Edit' : 'Link'}
+                                        </button>
+                                    </span>
+                                </div>
+                            )}
+                            <p className="text-xs flex items-center gap-2" data-testid="chesscom-changes">
+                                {chessComLocked ? (
+                                    <span
+                                        className="inline-flex items-center gap-1 rounded-full bg-destructive/10 text-destructive px-2 py-0.5 font-medium"
+                                        title={`You've used all ${CHESS_COM_CHANGE_LIMIT} username changes`}
+                                    >
+                                        <Lock size={12} aria-hidden="true" />
+                                        Locked
+                                    </span>
+                                ) : (
+                                    <span className={accounts.chessComChangesRemaining === 1 ? 'text-amber-500' : 'text-muted-foreground'}>
+                                        {changesLabel(accounts.chessComChangesRemaining)}
+                                    </span>
+                                )}
+                                <span className="text-muted-foreground">
+                                    · Each change is checked against Chess.com.
+                                </span>
                             </p>
                         </div>
 
@@ -275,28 +428,7 @@ const Settings = () => {
                                 Connect via OAuth to verify your Lichess account ownership.
                             </p>
                         </div>
-
-                        <button
-                            type="submit"
-                            disabled={loading}
-                            className={cn(
-                                "w-full inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
-                                "bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2 btn-glow"
-                            )}
-                        >
-                            {loading ? (
-                                <span className="flex items-center gap-2">
-                                    <RefreshCw className="animate-spin h-4 w-4" />
-                                    Saving...
-                                </span>
-                            ) : (
-                                <span className="flex items-center gap-2">
-                                    <Save size={16} />
-                                    Save Changes
-                                </span>
-                            )}
-                        </button>
-                    </form>
+                    </div>
                 </div>
 
                 {/* Info Card */}
@@ -306,7 +438,7 @@ const Settings = () => {
                         Account Verification
                     </h3>
                     <ul className="text-xs text-muted-foreground space-y-1">
-                        <li>• <strong className="text-green-400">Chess.com</strong> - Uses public API, just enter your username to sync games</li>
+                        <li>• <strong className="text-green-400">Chess.com</strong> - Uses public API, just enter your username to sync games (it can be changed {CHESS_COM_CHANGE_LIMIT} times)</li>
                         <li>• <strong className="text-blue-400">Lichess</strong> - OAuth required to verify account ownership and sync games</li>
                         <li>• Verification proves you own the chess account you're analyzing</li>
                         <li>• Prevents others from claiming your verified accounts</li>
@@ -314,6 +446,16 @@ const Settings = () => {
                     </ul>
                 </div>
             </div>
+
+            {confirmingChessCom && (
+                <ConfirmChessComChange
+                    newUsername={chessComDraft.trim()}
+                    remaining={accounts.chessComChangesRemaining}
+                    saving={loading}
+                    onCancel={() => setConfirmingChessCom(false)}
+                    onConfirm={confirmChessComChange}
+                />
+            )}
         </div>
     );
 };

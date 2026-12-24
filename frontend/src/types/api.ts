@@ -8,6 +8,8 @@ export interface User {
     // OAuth verified status
     lichessVerified?: boolean;
     chessComVerified?: boolean;
+    // Chess.com username changes left (0 = locked)
+    chessComUsernameChangesRemaining?: number;
     // Avatar URL from Lichess/Google
     avatarUrl?: string;
     createdAt: string;
