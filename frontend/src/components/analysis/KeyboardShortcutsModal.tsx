@@ -1,17 +1,29 @@
+import { useId } from 'react';
 import { Keyboard, X } from 'lucide-react';
+import { Dialog } from '../Dialog';
+
+// The viewer opens this with ? / h, so those keys close it again too.
+const CLOSE_KEYS = ['Escape', '?', 'h', 'H'];
 
 // Keyboard shortcuts help shown from the analysis viewer.
-export const KeyboardShortcutsModal = ({ onClose }: { onClose: () => void }) => (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-        <div className="bg-zinc-900 rounded-2xl border border-zinc-700 shadow-2xl max-w-md w-full max-h-[80vh] overflow-y-auto">
+export const KeyboardShortcutsModal = ({ onClose }: { onClose: () => void }) => {
+    const titleId = useId();
+    return (
+        <Dialog
+            onClose={onClose}
+            labelledBy={titleId}
+            closeKeys={CLOSE_KEYS}
+            className="bg-zinc-900 rounded-2xl border border-zinc-700 shadow-2xl max-w-md w-full max-h-[80vh] overflow-y-auto"
+        >
             <div className="flex items-center justify-between p-4 border-b border-zinc-800">
                 <div className="flex items-center gap-2">
-                    <Keyboard className="h-5 w-5 text-blue-400" />
-                    <h2 className="text-lg font-semibold text-white">Keyboard Shortcuts</h2>
+                    <Keyboard className="h-5 w-5 text-blue-400" aria-hidden="true" />
+                    <h2 id={titleId} className="text-lg font-semibold text-white">Keyboard Shortcuts</h2>
                 </div>
                 <button
                     onClick={() => onClose()}
                     className="p-1.5 rounded-lg hover:bg-zinc-800 transition-colors"
+                    aria-label="Close"
                 >
                     <X className="h-5 w-5 text-zinc-400" />
                 </button>
@@ -95,8 +107,8 @@ export const KeyboardShortcutsModal = ({ onClose }: { onClose: () => void }) => 
                     Got it!
                 </button>
             </div>
-        </div>
-    </div>
-);
+        </Dialog>
+    );
+};
 
 export default KeyboardShortcutsModal;
