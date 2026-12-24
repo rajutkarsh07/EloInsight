@@ -7,6 +7,7 @@ import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
 import { useGames } from '../contexts/GamesContext';
 import PgnImportModal from '../components/PgnImportModal';
+import { API_BASE_URL } from '../config';
 
 interface Game {
     id: string;
@@ -381,10 +382,10 @@ const GamesList = () => {
             }
 
             // Step 2: Trigger analysis as "fire and forget" - don't await
-            // Use fetch directly to avoid axios cancelation on component unmount
+            // Use fetch directly: a full analysis can outlast apiClient's 30s timeout
             const externalIdForCallback = game.id; // Use current id for cache lookup
 
-            fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1'}/analysis/game/${gameId}`, {
+            fetch(`${API_BASE_URL}/analysis/game/${gameId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
