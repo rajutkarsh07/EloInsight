@@ -9,6 +9,8 @@ import { authService } from '../services/authService';
 import type { User } from '../types/api';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+const { refreshUser } = vi.hoisted(() => ({ refreshUser: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ refreshUser }) }));
 
 const user = (overrides: Partial<User> = {}): User => ({
     id: '1', email: 'm@example.com', username: 'magnus', createdAt: '',
@@ -93,6 +95,7 @@ describe('Settings: Chess.com username changes', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Confirm Change' }));
 
         expect(update).toHaveBeenCalledWith({ chessComUsername: 'MagnusCarlsen' });
+        expect(refreshUser).toHaveBeenCalled();
         expect(await screen.findByText('MagnusCarlsen')).toBeInTheDocument();
         expect(screen.getByTestId('chesscom-changes')).toHaveTextContent('1 change remaining');
         expect(toast.success).toHaveBeenCalledWith('Chess.com username updated. 1 change(s) remaining.');

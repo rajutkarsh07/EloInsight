@@ -4,6 +4,7 @@ import { isAxiosError } from 'axios';
 import { toast } from 'sonner';
 import { Save, CheckCircle, AlertCircle, RefreshCw, ExternalLink, Shield, ShieldCheck, Unlink, Lock, Pencil, AlertTriangle } from 'lucide-react';
 import { authService } from '../services/authService';
+import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../services/apiClient';
 import { Dialog } from '../components/Dialog';
 import { cn } from '../lib/utils';
@@ -91,6 +92,7 @@ function ConfirmChessComChange({ newUsername, remaining, onCancel, onConfirm, sa
 
 const Settings = () => {
     const [searchParams, setSearchParams] = useSearchParams();
+    const { refreshUser } = useAuth();
     const [accounts, setAccounts] = useState<LinkedAccounts>({
         chessCom: '',
         lichess: '',
@@ -174,6 +176,9 @@ const Settings = () => {
             const user = await authService.updateProfile({ chessComUsername: chessComDraft.trim() });
             const updated = toAccounts(user);
             setAccounts(updated);
+            // Keep the app-wide user in sync so pages that match the player's
+            // username (e.g. win/loss badges) see the new account immediately.
+            await refreshUser();
             setEditingChessCom(false);
             setConfirmingChessCom(false);
             toast.success(`Chess.com username updated. ${updated.chessComChangesRemaining} change(s) remaining.`);

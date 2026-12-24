@@ -182,7 +182,7 @@ const GamesList = () => {
     };
 
     // Determine if the user won, lost, or drew
-    const getUserResult = useCallback((game: Game): 'win' | 'loss' | 'draw' => {
+    const getUserResult = useCallback((game: Game): 'win' | 'loss' | 'draw' | 'unknown' => {
         const usernames = getUsernames();
         const isWhite = usernames.includes(game.whitePlayer.toLowerCase());
         const isBlack = usernames.includes(game.blackPlayer.toLowerCase());
@@ -195,8 +195,9 @@ const GamesList = () => {
             return game.result === '0-1' ? 'win' : 'loss';
         }
 
-        // Fallback: can't determine, show based on result
-        return 'draw';
+        // The user's side can't be determined (e.g. account not linked yet):
+        // don't pretend a decisive game was a draw.
+        return 'unknown';
     }, [getUsernames]);
 
     // Get time control category (bullet, blitz, rapid, classical)
@@ -461,7 +462,8 @@ const GamesList = () => {
         switch (result) {
             case 'win': return <span className={cn(baseClass, "bg-emerald-500/20 text-emerald-400")}>Win</span>;
             case 'loss': return <span className={cn(baseClass, "bg-red-500/20 text-red-400")}>Loss</span>;
-            default: return <span className={cn(baseClass, "bg-zinc-500/20 text-zinc-400")}>Draw</span>;
+            case 'draw': return <span className={cn(baseClass, "bg-zinc-500/20 text-zinc-400")}>Draw</span>;
+            default: return <span className={cn(baseClass, "bg-zinc-500/20 text-zinc-400")}>{game.result}</span>;
         }
     };
 
