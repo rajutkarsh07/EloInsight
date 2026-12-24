@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { RotateCw, AlertTriangle, XCircle, MinusCircle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Star, Zap, Check, ArrowLeft, Target, BookOpen, RefreshCw, Undo2, FlaskConical, Loader2, ChevronDown, TrendingUp, Copy, CheckCircle, Crosshair, Clock, Play, Pause, Volume2, VolumeX, Keyboard, Lightbulb, PlayCircle } from 'lucide-react';
+import { RotateCw, AlertTriangle, XCircle, MinusCircle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Star, Zap, Check, ArrowLeft, Target, BookOpen, RefreshCw, Undo2, FlaskConical, Loader2, ChevronDown, TrendingUp, Copy, CheckCircle, Crosshair, Clock, Play, Pause, Volume2, VolumeX, Keyboard, Lightbulb, PlayCircle, Sparkles } from 'lucide-react';
 import ChessBoardViewer from '../components/chess/ChessBoardViewer';
 import { Chess } from 'chess.js';
 import { apiClient } from '../services/apiClient';
@@ -12,6 +12,11 @@ import type { WhiteEval } from '../lib/analysis/evaluation';
 import ReviewGraph from '../components/analysis/ReviewGraph';
 import KeyboardShortcutsModal from '../components/analysis/KeyboardShortcutsModal';
 import { extractDestinationSquare, findSourceSquare } from '../lib/analysis/boardSquares';
+import AiCoachPanel from '../components/coach/AiCoachPanel';
+import { useCoachGame } from '../hooks/useCoachGame';
+import { useMoveExplanation } from '../hooks/useMoveExplanation';
+import { hasCoachContent } from '../lib/coach/coachOverview';
+import type { ExplanationKind } from '../types/coach';
 
 const AnalysisViewer = () => {
     const { gameId } = useParams();
@@ -54,6 +59,18 @@ const AnalysisViewer = () => {
 
     // Keyboard shortcuts panel
     const [showShortcuts, setShowShortcuts] = useState(false);
+
+    // AI coach: explanations of key moments, written from the stored Stockfish analysis
+    const [coachKind, setCoachKind] = useState<ExplanationKind>('standard');
+    const { overview: coachOverview, applyQuota, markQuotaExhausted } = useCoachGame(gameId);
+    const coach = useMoveExplanation({
+        gameId,
+        moveIndex: currentMoveIndex,
+        kind: coachKind,
+        moments: coachOverview.status === 'ready' ? coachOverview.moments : undefined,
+        onQuota: applyQuota,
+        onQuotaExhausted: markQuotaExhausted,
+    });
 
     // Determine which color the user played as
     const getUserColor = useCallback((gameData: FullAnalysis): 'white' | 'black' => {
@@ -1062,11 +1079,11 @@ const AnalysisViewer = () => {
                     {keyMoments.length > 0 ? (
                         <div className="space-y-1.5 max-h-28 overflow-y-auto custom-scrollbar">
                             {keyMoments.map((moment, idx) => (
+                                <div key={idx} className="flex items-center gap-1">
                                 <button
-                                    key={idx}
                                     onClick={() => goToMoveWithReset(moment.moveIndex)}
                                     className={cn(
-                                        "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs transition-all text-left",
+                                        "flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs transition-all text-left",
                                         currentMoveIndex === moment.moveIndex
                                             ? "bg-rose-500/20 ring-1 ring-rose-500/50"
                                             : "hover:bg-zinc-800/50"
@@ -1087,6 +1104,30 @@ const AnalysisViewer = () => {
                                     <span className="flex-1 text-zinc-400 truncate">{moment.description}</span>
                                     <span className="text-zinc-600 font-mono">#{moment.moveIndex}</span>
                                 </button>
+                                {hasCoachContent(coachOverview, moment.moveIndex) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            goToMoveWithReset(moment.moveIndex);
+                                            const coachMoment = coachOverview.status === 'ready' ? coachOverview.moments.get(moment.moveIndex) : undefined;
+                                            const quotaLeft = coachOverview.status === 'ready' && (coachOverview.quota?.remaining ?? 1) > 0;
+                                            if (coachOverview.status === 'ready' && coachOverview.enabled && coachMoment?.explainable && quotaLeft) {
+                                                coach.explain(moment.moveIndex, coachKind);
+                                            }
+                                        }}
+                                        aria-label={`Explain move ${moment.moveIndex} with the AI coach`}
+                                        title="Explain with the AI coach"
+                                        className={cn(
+                                            "flex-shrink-0 p-1.5 rounded-lg transition-all hover:bg-violet-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                                            coach.entryOf(moment.moveIndex, coachKind).status === 'ready' ? "text-violet-300" : "text-zinc-500 hover:text-violet-300"
+                                        )}
+                                    >
+                                        {coach.entryOf(moment.moveIndex, coachKind).status === 'loading'
+                                            ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                            : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+                                    </button>
+                                )}
+                                </div>
                             ))}
                         </div>
                     ) : (
@@ -1797,6 +1838,34 @@ const AnalysisViewer = () => {
                                 </div>
                             )}
                         </div>
+                    )}
+
+                    {/* AI Coach (explains key moments of the game, not exploration lines) */}
+                    {!isExplorationMode && (
+                        <AiCoachPanel
+                            overview={coachOverview}
+                            moveIndex={currentMoveIndex}
+                            kind={coachKind}
+                            onKindChange={setCoachKind}
+                            entry={coach.entry}
+                            entryOfKind={(k) => coach.entryOf(currentMoveIndex, k)}
+                            onExplain={() => coach.explain()}
+                            onRetry={coach.retry}
+                            onCancel={coach.cancel}
+                            facts={(() => {
+                                const move = currentMoveIndex > 0 ? analysis.moves[currentMoveIndex - 1] : undefined;
+                                if (!move) return null;
+                                const white = moveWhiteEval(move);
+                                return {
+                                    played: move.playedMove,
+                                    best: move.bestMove,
+                                    evaluation: formatEval(white.evaluation, white.mateIn),
+                                    centipawnLoss: move.centipawnLoss,
+                                };
+                            })()}
+                            onReload={() => window.location.reload()}
+                            onReanalyse={() => navigate('/games')}
+                        />
                     )}
 
                     {/* Move List */}
