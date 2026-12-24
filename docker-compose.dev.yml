@@ -46,7 +46,8 @@ services:
     image: redis:7-alpine
     container_name: eloinsight-redis-dev
     restart: unless-stopped
-    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
+    # noeviction: BullMQ keys (analysis jobs) must never be evicted under memory pressure.
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
     ports:
       - "16379:6379"
     volumes:
@@ -69,9 +70,23 @@ services:
       context: ./backend/database
       dockerfile: Dockerfile
     container_name: eloinsight-db-migrate-dev
-    command: sh -c "npx prisma db push --accept-data-loss && npm run db:seed"
+    # Sync the schema, then seed ONLY an empty database: the seed script wipes
+    # every table first, so running it on each start would delete real data.
+    # No --accept-data-loss: a destructive schema change stops here instead of
+    # silently dropping columns (run `prisma db push` by hand to accept it).
+    # Exit code 10 = confirmed empty; any other failure aborts without seeding.
+    command: >-
+      sh -c "npx prisma db push --skip-generate || exit 1;
+      node -e \"new (require('@prisma/client').PrismaClient)().user.count().then(n => process.exit(n > 0 ? 0 : 10), e => { console.error(e); process.exit(1); })\";
+      rc=$$?;
+      if [ $$rc -eq 10 ]; then npm run db:seed;
+      elif [ $$rc -eq 0 ]; then echo 'Database already has users: skipping seed';
+      else exit $$rc; fi"
     environment:
       DATABASE_URL: postgresql://eloinsight:eloinsight_dev@postgres:5432/eloinsight
+    volumes:
+      # Use the working-tree schema so a stale image never applies an old one.
+      - ./backend/database/prisma:/app/prisma:ro
     depends_on:
       postgres:
         condition: service_healthy
