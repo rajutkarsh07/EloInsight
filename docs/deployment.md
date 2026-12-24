@@ -9,182 +9,47 @@
 
 ## Local Development
 
+For the full walkthrough see [local-setup.md](local-setup.md). In short:
+
 ### Prerequisites
-- Node.js >= 18.x
-- Go >= 1.21
-- Python >= 3.11
-- Docker & Docker Compose
-- PostgreSQL >= 15
-- Redis >= 7.0
-- Stockfish 16
+- Docker with Compose v2 (`docker compose version`)
+- For running services outside Docker: Node.js 20+, Go 1.21+, Stockfish
 
 ### Setup Steps
 
-1. **Clone Repository**
 ```bash
-git clone https://github.com/yourusername/EloInsight.git
+git clone https://github.com/rajutkarsh07/EloInsight.git
 cd EloInsight
+cp .env.example .env        # then fill in OAuth and JWT secrets
+make dev                    # docker-compose.dev.yml: everything with hot reload
 ```
 
-2. **Environment Variables**
-```bash
-cp .env.example .env
-# Edit .env with your configuration
-```
+`make dev` starts PostgreSQL, Redis, a one-shot `db-migrate` container
+(applies the Prisma schema and seeds an empty database), the API gateway,
+Game Sync, the Analysis Service, the frontend and the admin panel.
 
-3. **Start Infrastructure**
-```bash
-docker compose -f docker-compose.dev.yml up -d postgres redis
-```
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:13000 |
+| Admin panel | http://localhost:13001 |
+| API Gateway | http://localhost:14000/api/v1 (Swagger UI: http://localhost:14000/api/docs) |
+| Game Sync | http://localhost:14002 (internal) |
+| Analysis Service | localhost:50051 (gRPC) |
 
-4. **Database Migration**
-```bash
-cd services/api-gateway
-npm install
-npm run migration:run
-```
-
-5. **Start Services**
-
-**Frontend**:
-```bash
-cd frontend
-npm install
-npm run dev
-# http://localhost:13000
-```
-
-**API Gateway**:
-```bash
-cd services/api-gateway
-npm install
-npm run start:dev
-# http://localhost:14000
-```
-
-**Analysis Engine**:
-```bash
-cd services/analysis-engine
-go mod download
-go run cmd/server/main.go
-# http://localhost:5001
-```
-
-**Metadata Service**:
-```bash
-cd services/metadata-service
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python src/main.py
-# http://localhost:6000
-```
+To run a service on the host instead, start only the infrastructure with
+`make dev-infra` and run e.g. `npm run start:dev` in `backend/api-gateway`.
 
 ## Docker Deployment
 
 ### Docker Compose
 
-**docker-compose.yml**:
-```yaml
-version: '3.8'
-
-services:
-  postgres:
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_DB: eloinsight
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-
-  rabbitmq:
-    image: rabbitmq:3-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-
-  api-gateway:
-    build:
-      context: ./services/api-gateway
-      dockerfile: Dockerfile
-    environment:
-      NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET}
-    ports:
-      - "14000:14000"
-    depends_on:
-      - postgres
-      - redis
-    restart: unless-stopped
-
-  analysis-engine:
-    build:
-      context: ./services/analysis-engine
-      dockerfile: Dockerfile
-    environment:
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: redis://redis:6379
-      RABBITMQ_URL: amqp://rabbitmq:5672
-    depends_on:
-      - postgres
-      - redis
-      - rabbitmq
-    restart: unless-stopped
-
-  metadata-service:
-    build:
-      context: ./services/metadata-service
-      dockerfile: Dockerfile
-    environment:
-      DATABASE_URL: ${DATABASE_URL}
-    depends_on:
-      - postgres
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    environment:
-      VITE_API_URL: ${API_URL}
-    ports:
-      - "13000:80"
-    depends_on:
-      - api-gateway
-    restart: unless-stopped
-
-volumes:
-  postgres_data:
-  redis_data:
-  rabbitmq_data:
-```
+The production stack is defined in [`docker-compose.yml`](../docker-compose.yml):
+`postgres`, `redis`, `db-migrate` (a one-shot container that applies the
+Prisma schema before the services start), `api-gateway`, `game-sync`,
+`analysis-service`, `frontend` and `admin`, all on one bridge network with
+health checks. Configure it through `.env` (see `.env.example`); at minimum
+set the database password, `JWT_SECRET`, `JWT_REFRESH_SECRET`,
+`INTERNAL_API_KEY`, `FRONTEND_URL`, `CORS_ORIGIN` and the OAuth credentials.
 
 ### Build & Run
 

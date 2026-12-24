@@ -28,13 +28,14 @@
 ## Key Design Decisions
 
 ### 1. Microservices vs Monolith
-**Decision**: Microservices architecture  
+**Decision**: A few coarse services, not fine-grained microservices: an API
+gateway (NestJS) that owns auth, users, games and analysis orchestration; a
+Game Sync service (NestJS); and a stateless Analysis Service (Go + Stockfish).  
 **Rationale**:
-- Different services have different performance characteristics
-- Independent scaling of compute-intensive analysis engine
-- Technology diversity (NestJS, Go, Python)
-- Team can work independently on services
-- Easier to maintain and debug
+- The CPU-heavy Stockfish work scales independently of the web tier
+- Platform sync has its own schedule and rate limits
+- Everything else stays in one deployable gateway, which keeps it simple
+- Go where it pays off (driving engine processes), TypeScript elsewhere
 
 **Trade-offs**:
 - ✅ Better scalability and flexibility
@@ -43,20 +44,21 @@
 - ❌ Network latency between services
 
 ### 2. Synchronous vs Asynchronous Analysis
-**Decision**: Asynchronous analysis with queue  
+**Decision**: Queue every game analysis as a BullMQ job (on Redis)  
 **Rationale**:
 - Stockfish analysis can take 10-60 seconds per game
-- Don't block user requests
-- Better resource utilization
-- Can prioritize analysis jobs
+- Jobs survive restarts, are deduplicated per game and retried on transient
+  failures
+- Concurrency is bounded (`ANALYSIS_WORKER_CONCURRENCY`)
 
 **Implementation**:
 ```
-User Request → Queue Job → Return Job ID
+POST /analysis/game/:id → enqueue job (AnalysisJob row = queued)
                     ↓
-            Background Worker
+     Gateway worker → gRPC AnalyzeGame → store results
                     ↓
-            WebSocket Update
+ Client: waits for the job (sync mode), polls
+ GET /analysis/game/:id/status, or streams progress over SSE
 ```
 
 ### 3. REST vs GraphQL for Frontend API
@@ -74,7 +76,8 @@ User Request → Queue Job → Return Job ID
 - ❌ Multiple round trips for related data
 
 ### 4. gRPC for Inter-Service Communication
-**Decision**: gRPC for service-to-service communication  
+**Decision**: gRPC between the gateway and the Analysis Service; plain HTTP
+with a shared internal API key between the gateway and Game Sync  
 **Rationale**:
 - Better performance than REST (binary protocol)
 - Strong typing with Protocol Buffers
@@ -104,23 +107,16 @@ User Request → Queue Job → Return Job ID
 **Decision**: Redis  
 **Rationale**:
 - In-memory performance
-- Rich data structures
-- Pub/Sub for real-time updates
-- Session management
-- Rate limiting
+- Backs the BullMQ job queue
+- Shared OAuth state and one-time login codes across gateway instances
+- AI coach cache and dedup locks
 
-### 7. RabbitMQ for Message Queue
-**Decision**: RabbitMQ  
+### 7. BullMQ on Redis instead of a message broker
+**Decision**: BullMQ, reusing the Redis instance  
 **Rationale**:
-- Reliable message delivery
-- Dead letter queues
-- Priority queues
-- Good monitoring tools
-- Battle-tested in production
-
-**Alternatives Considered**:
-- Kafka: Overkill for our use case
-- AWS SQS: Want to stay cloud-agnostic
+- Retries with backoff, deduplication by job id, job state and events
+- No extra infrastructure to run (no RabbitMQ or Kafka)
+- Redis must use `maxmemory-policy noeviction` so jobs are never evicted
 
 ## Component Design
 
@@ -133,16 +129,16 @@ src/
 │   ├── chess/          # Chessboard, move list
 │   └── analysis/       # Analysis charts, metrics
 ├── pages/              # Route components
-├── store/              # Redux slices
-├── services/           # API clients
-├── hooks/              # Custom React hooks
-├── utils/              # Helper functions
+├── contexts/           # AuthContext, GamesContext
+├── routes/             # Route table (useRoutes)
+├── services/           # apiClient (axios) and authService
+├── lib/                # Helpers (analysis math, formatting)
+├── config.ts           # API base URL
 └── types/              # TypeScript definitions
 ```
 
 **State Management**:
-- **Redux Toolkit**: Global state (user, games, analysis)
-- **React Query**: Server state and caching
+- **React Context**: auth state and a games cache (no Redux)
 - **Local State**: Component-specific state
 
 **Key Components**:
@@ -154,95 +150,61 @@ src/
 ### Backend Service Design
 
 #### API Gateway Pattern
-```typescript
-@Controller('games')
-export class GamesController {
-  constructor(
-    @Inject('GAME_SERVICE') private gameClient: ClientGrpc,
-  ) {}
+The browser only talks to the gateway. Controllers validate the request,
+check the JWT, and either use Prisma directly or call a downstream service:
 
-  @Get(':id')
-  async getGame(@Param('id') id: string) {
-    // Validate request
-    // Call game service via gRPC
-    // Transform response
-    // Return to client
-  }
+```typescript
+@Post('game/:gameId')
+async analyzeGame(@Param('gameId') gameId: string, @Body() dto: AnalyzeGameDto) {
+  // validate the PGN, enqueue a BullMQ job, then wait for it (or return 202)
 }
 ```
 
-#### Service Layer Pattern
+#### Analysis Service
 ```go
-type AnalysisService struct {
-    stockfish *StockfishPool
-    db        *Database
-    queue     *Queue
-}
-
-func (s *AnalysisService) AnalyzeGame(gameID string) (*Analysis, error) {
-    // Fetch game from database
-    // Get Stockfish engine from pool
-    // Analyze each position
-    // Calculate metrics
-    // Save results
-    // Publish completion event
-}
+// Stateless gRPC handler: borrow engines from the pool, evaluate every
+// position, classify moves, return the result. No database access.
+func (s *Server) AnalyzeGame(ctx context.Context, req *pb.AnalyzeGameRequest) (*pb.GameAnalysis, error)
 ```
 
 ## Communication Patterns
 
 ### 1. Request-Response (REST)
-**Use Case**: Frontend to API Gateway  
-**Pattern**: Synchronous HTTP requests  
-**Example**: Fetch user profile, game list
-
-```
-GET /api/users/me
-Authorization: Bearer <token>
-
-Response:
-{
-  "id": "123",
-  "username": "player1",
-  "rating": 1500
-}
-```
+**Use Case**: Frontend and admin panel to the API gateway (`/api/v1`)  
+**Example**: `GET /api/v1/users/me` with `Authorization: Bearer <token>`
 
 ### 2. RPC (gRPC)
-**Use Case**: Service-to-service communication  
-**Pattern**: Synchronous RPC calls  
-**Example**: API Gateway calls User Service
+**Use Case**: API gateway to the Analysis Service  
+**Definition**: `backend/analysis-service/proto/analysis.proto`
 
 ```protobuf
-service UserService {
-  rpc GetUser(GetUserRequest) returns (User);
-  rpc UpdateProfile(UpdateProfileRequest) returns (User);
+service AnalysisService {
+  rpc AnalyzePosition(AnalyzePositionRequest) returns (PositionAnalysis);
+  rpc AnalyzeGame(AnalyzeGameRequest) returns (GameAnalysis);
+  rpc AnalyzeGameStream(AnalyzeGameRequest) returns (stream GameAnalysisProgress);
+  // ...
 }
 ```
 
-### 3. Event-Driven (Message Queue)
-**Use Case**: Asynchronous processing  
-**Pattern**: Publish-subscribe  
-**Example**: Game analysis workflow
+### 3. Internal HTTP
+**Use Case**: API gateway to Game Sync (`POST /sync/user/:id`), authenticated
+with the `x-internal-api-key` header.
+
+### 4. Job Queue (BullMQ)
+**Use Case**: Game analysis  
+**Pattern**: Producer and worker in the gateway, jobs stored in Redis
 
 ```
-Publisher: Game Sync Service
-Message: { gameId: "123", userId: "456" }
-Queue: analysis-queue
-Consumer: Analysis Engine
+Producer: POST /analysis/game/:id
+Job:      { gameId, userId, depth, analysisJobId }
+Queue:    game-analysis
+Worker:   gateway (calls the Analysis Service over gRPC)
 ```
 
-### 4. Real-Time (WebSocket)
-**Use Case**: Live updates to frontend  
-**Pattern**: Bi-directional streaming  
-**Example**: Analysis progress updates
-
-```javascript
-socket.on('analysis:progress', (data) => {
-  // Update progress bar
-  // Show current move being analyzed
-});
-```
+### 5. Streaming (SSE)
+**Use Case**: Live analysis progress  
+**Pattern**: Server-Sent Events from `POST /analysis/game/:id/stream`,
+backed by the gRPC `AnalyzeGameStream` RPC. There is no WebSocket server.
 
 ## Data Consistency
 

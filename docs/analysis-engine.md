@@ -54,7 +54,6 @@ type AnalysisEngine struct {
     stockfishPool *StockfishPool
     db            *Database
     cache         *RedisCache
-    queue         *RabbitMQ
     config        *Config
 }
 
