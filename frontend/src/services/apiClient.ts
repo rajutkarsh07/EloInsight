@@ -2,8 +2,12 @@ import axios, { type AxiosInstance, AxiosError, type InternalAxiosRequestConfig 
 
 import { API_BASE_URL } from '../config';
 
+type RetriableRequest = InternalAxiosRequestConfig & { _retried?: boolean };
+
 class ApiClient {
     private client: AxiosInstance;
+    // One refresh shared by every request that hits a 401 at the same time.
+    private refreshing: Promise<string> | null = null;
 
     constructor() {
         this.client = axios.create({
@@ -40,41 +44,54 @@ class ApiClient {
                 // These are expected to return 401 for invalid credentials
                 const isAuthEndpoint = originalUrl.includes('/auth/');
 
-                if (error.response?.status === 401 && !isAuthEndpoint) {
-                    // Token expired, try to refresh
-                    const refreshToken = localStorage.getItem('refreshToken');
-                    if (refreshToken) {
-                        try {
-                            const response = await axios.post(`${API_BASE_URL}/auth/refresh`, {
-                                refreshToken,
-                            });
-                            const { tokens } = response.data;
-                            const { accessToken, refreshToken: newRefreshToken } = tokens;
+                const config = error.config as RetriableRequest | undefined;
 
-                            localStorage.setItem('accessToken', accessToken);
-                            if (newRefreshToken) {
-                                localStorage.setItem('refreshToken', newRefreshToken);
-                            }
-
-                            // Retry original request
-                            if (error.config) {
-                                error.config.headers.Authorization = `Bearer ${accessToken}`;
-                                return this.client.request(error.config);
-                            }
-                        } catch {
-                            // Refresh failed, logout user
-                            localStorage.removeItem('accessToken');
-                            localStorage.removeItem('refreshToken');
-                            window.location.href = '/login';
-                        }
-                    } else {
-                        // No refresh token, redirect to login
-                        window.location.href = '/login';
+                // Retry each request at most once, so a token the server keeps
+                // rejecting cannot cause an endless refresh loop.
+                if (error.response?.status === 401 && !isAuthEndpoint && config && !config._retried) {
+                    if (!localStorage.getItem('refreshToken')) {
+                        this.redirectToLogin();
+                        return Promise.reject(error);
+                    }
+                    try {
+                        const accessToken = await this.refreshAccessToken();
+                        config._retried = true;
+                        config.headers.Authorization = `Bearer ${accessToken}`;
+                        return this.client.request(config);
+                    } catch {
+                        localStorage.removeItem('accessToken');
+                        localStorage.removeItem('refreshToken');
+                        this.redirectToLogin();
                     }
                 }
                 return Promise.reject(error);
             }
         );
+    }
+
+    /** Refresh the access token, joining a refresh that is already running. */
+    private refreshAccessToken(): Promise<string> {
+        if (!this.refreshing) {
+            this.refreshing = (async () => {
+                const refreshToken = localStorage.getItem('refreshToken');
+                const response = await axios.post(`${API_BASE_URL}/auth/refresh`, { refreshToken });
+                const { accessToken, refreshToken: newRefreshToken } = response.data.tokens;
+                localStorage.setItem('accessToken', accessToken);
+                if (newRefreshToken) {
+                    localStorage.setItem('refreshToken', newRefreshToken);
+                }
+                return accessToken as string;
+            })().finally(() => {
+                this.refreshing = null;
+            });
+        }
+        return this.refreshing;
+    }
+
+    private redirectToLogin() {
+        if (window.location.pathname !== '/login') {
+            window.location.href = '/login';
+        }
     }
 
     public getInstance(): AxiosInstance {
@@ -110,5 +127,6 @@ class ApiClient {
     }
 }
 
+export { ApiClient };
 export const apiClient = new ApiClient();
 export default apiClient.getInstance();
