@@ -122,6 +122,7 @@ export class AnalysisQueueService implements OnModuleInit, OnModuleDestroy {
                 concurrency: Number(this.config.get('ANALYSIS_WORKER_CONCURRENCY', 2)),
             });
             this.worker.on('error', (err) => this.logger.error(`Worker error: ${err.message}`));
+            this.worker.on('failed', (job, err) => void this.onWorkerFailed(job, err));
         }
 
         await Promise.all([this.queue.waitUntilReady(), this.events.waitUntilReady()]);
@@ -329,6 +330,23 @@ export class AnalysisQueueService implements OnModuleInit, OnModuleDestroy {
             await this.recordFailure(data, error?.message || String(error), attemptsMade + 1, final, cancelled);
             throw error;
         }
+    }
+
+    /**
+     * BullMQ fails a job that stalled too often (its worker died mid-run, e.g.
+     * a crash or restart) without calling the processor again, so processJob's
+     * own failure handling never runs and the DB row would stay RUNNING forever.
+     * Other failures were already recorded by runAnalysis.
+     */
+    async onWorkerFailed(job: Job<AnalysisJobData> | undefined, err: Error): Promise<void> {
+        if (!job?.data || !/stalled/i.test(err?.message ?? '')) return;
+        await this.recordFailure(
+            job.data,
+            'Analysis was interrupted repeatedly (the worker restarted mid-run). Please try again.',
+            job.attemptsMade,
+            true,
+            false,
+        );
     }
 
     private async recordFailure(data: AnalysisJobData, message: string, attempts: number, final: boolean, cancelled: boolean) {
