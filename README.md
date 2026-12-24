@@ -191,7 +191,7 @@ make db-seed       # Seed sample data
 
 1. **Start infrastructure services**
    ```bash
-   docker-compose -f docker-compose.dev.yml up -d postgres redis
+   docker compose -f docker-compose.dev.yml up -d postgres redis
    ```
 
 2. **Install dependencies and start services**

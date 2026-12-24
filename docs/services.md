@@ -164,7 +164,7 @@ npm run dev
 ### Docker (Production)
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ---
