@@ -115,6 +115,8 @@ services:
       ANALYSIS_TIMEOUT_MS: ${ANALYSIS_TIMEOUT_MS:-60000}
       GAME_SYNC_SERVICE_HOST: game-sync
       GAME_SYNC_SERVICE_PORT: 14002
+      # Shared secret for service-to-service calls to game-sync
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
     ports:
       - "${API_PORT:-14000}:14000"
     depends_on:
@@ -156,6 +158,8 @@ services:
       CHESS_COM_RATE_LIMIT: ${CHESS_COM_RATE_LIMIT:-300}
       LICHESS_RATE_LIMIT: ${LICHESS_RATE_LIMIT:-15}
       SYNC_BATCH_SIZE: ${SYNC_BATCH_SIZE:-50}
+      # Required for /sync/* routes (unset = sync API disabled, cron still runs)
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
     ports:
       - "${GAME_SYNC_PORT:-14002}:14002"
     depends_on:

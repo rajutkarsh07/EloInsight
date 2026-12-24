@@ -63,6 +63,10 @@ export interface PositionAnalysis {
     timeMs: number;
 }
 
+/**
+ * Engine evaluation. Scores are relative to the SIDE TO MOVE in the evaluated
+ * position (UCI convention), not to white.
+ */
 export interface Evaluation {
     centipawns?: number;
     mateIn?: number;
@@ -112,6 +116,8 @@ export interface MoveAnalysis {
     classification: MoveClassification;
     pv: string[];
     depth: number;
+    /** Top engine lines from fenBefore (MultiPV), best first. */
+    candidateLines?: BestMove[];
 }
 
 export enum MoveClassification {
@@ -142,6 +148,8 @@ export interface GameMetrics {
     bookMoves: number;
     totalMoves: number;
     performanceRating: number;
+    greatMoves?: number;
+    missedWins?: number;
 }
 
 export interface GetBestMovesRequest {

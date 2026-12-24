@@ -1,10 +1,11 @@
-import { Injectable, UnauthorizedException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import * as crypto from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { UserRole, UserRoles } from './auth.types';
+import { OAuthStateStore } from './oauth-state.store';
 
 export interface AuthUser {
     id: string;
@@ -21,6 +22,7 @@ export class AuthService {
         private jwtService: JwtService,
         private configService: ConfigService,
         private prisma: PrismaService,
+        @Optional() private oauthStates: OAuthStateStore = new OAuthStateStore(),
     ) { }
 
     async refreshToken(refreshToken: string) {
@@ -277,15 +279,15 @@ export class AuthService {
 
     // ============ Lichess OAuth Methods ============
 
-    // Store for PKCE code verifiers (in production, use Redis or database)
-    // userId is optional - null means login/register flow, string means linking flow
-    private codeVerifiers: Map<string, { verifier: string; userId: string | null; expiresAt: number }> = new Map();
+    // PKCE verifiers and OAuth states live in OAuthStateStore (Redis when
+    // configured) so callbacks work across multiple gateway instances.
+    private static readonly OAUTH_STATE_TTL_SECONDS = 10 * 60;
 
     /**
      * Generate Lichess OAuth URL with PKCE
      * @param userId - If provided, links to existing account. If null, creates new account or logs in.
      */
-    getLichessAuthUrl(userId: string | null): { url: string; state: string } {
+    async getLichessAuthUrl(userId: string | null): Promise<{ url: string; state: string }> {
         const clientId = this.configService.get<string>('LICHESS_CLIENT_ID');
         const port = this.configService.get<string>('PORT') || '14000';
         const apiPrefix = this.configService.get<string>('API_PREFIX') || 'api/v1';
@@ -300,15 +302,13 @@ export class AuthService {
         // Generate state for CSRF protection
         const state = crypto.randomBytes(32).toString('hex');
 
-        // Store verifier with state (expires in 10 minutes)
-        this.codeVerifiers.set(state, {
-            verifier: codeVerifier,
-            userId,
-            expiresAt: Date.now() + 10 * 60 * 1000,
-        });
-
-        // Clean up expired verifiers
-        this.cleanupExpiredVerifiers();
+        // Store verifier with state (single use, expires in 10 minutes).
+        // userId null = login/register flow, string = account linking flow.
+        await this.oauthStates.put(
+            `lichess:${state}`,
+            { verifier: codeVerifier, userId },
+            AuthService.OAUTH_STATE_TTL_SECONDS,
+        );
 
         const params = new URLSearchParams({
             response_type: 'code',
@@ -336,19 +336,13 @@ export class AuthService {
         isNewUser: boolean;
         tokens?: { accessToken: string; refreshToken: string; expiresIn: number };
     }> {
-        // Validate state and get stored data
-        const storedData = this.codeVerifiers.get(state);
+        // Validate state and get stored data (single use: removed on read)
+        const storedData = await this.oauthStates.take<{ verifier: string; userId: string | null }>(`lichess:${state}`);
         if (!storedData) {
             throw new BadRequestException('Invalid or expired state parameter');
         }
 
-        if (storedData.expiresAt < Date.now()) {
-            this.codeVerifiers.delete(state);
-            throw new BadRequestException('OAuth session expired. Please try again.');
-        }
-
         const { verifier, userId: existingUserId } = storedData;
-        this.codeVerifiers.delete(state);
 
         const clientId = this.configService.get<string>('LICHESS_CLIENT_ID');
         const port = this.configService.get<string>('PORT') || '14000';
@@ -526,24 +520,14 @@ export class AuthService {
         return crypto.createHash('sha256').update(verifier).digest('base64url');
     }
 
-    private cleanupExpiredVerifiers(): void {
-        const now = Date.now();
-        for (const [state, data] of this.codeVerifiers.entries()) {
-            if (data.expiresAt < now) {
-                this.codeVerifiers.delete(state);
-            }
-        }
-    }
 
     // ============ Google OAuth Methods ============
 
-    // Store for Google OAuth state (in production, use Redis or database)
-    private googleStates: Map<string, { expiresAt: number }> = new Map();
 
     /**
      * Generate Google OAuth URL
      */
-    getGoogleAuthUrl(): { url: string; state: string } {
+    async getGoogleAuthUrl(): Promise<{ url: string; state: string }> {
         const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
         const port = this.configService.get<string>('PORT') || '14000';
         const apiPrefix = this.configService.get<string>('API_PREFIX') || 'api/v1';
@@ -553,13 +537,8 @@ export class AuthService {
         // Generate state for CSRF protection
         const state = crypto.randomBytes(32).toString('hex');
 
-        // Store state (expires in 10 minutes)
-        this.googleStates.set(state, {
-            expiresAt: Date.now() + 10 * 60 * 1000,
-        });
-
-        // Clean up expired states
-        this.cleanupExpiredGoogleStates();
+        // Store state (single use, expires in 10 minutes)
+        await this.oauthStates.put(`google:${state}`, { createdAt: Date.now() }, AuthService.OAUTH_STATE_TTL_SECONDS);
 
         const params = new URLSearchParams({
             client_id: clientId || '',
@@ -588,18 +567,11 @@ export class AuthService {
         isNewUser: boolean;
         tokens: { accessToken: string; refreshToken: string; expiresIn: number };
     }> {
-        // Validate state
-        const storedState = this.googleStates.get(state);
+        // Validate state (single use: removed on read)
+        const storedState = await this.oauthStates.take(`google:${state}`);
         if (!storedState) {
             throw new BadRequestException('Invalid or expired state parameter');
         }
-
-        if (storedState.expiresAt < Date.now()) {
-            this.googleStates.delete(state);
-            throw new BadRequestException('OAuth session expired. Please try again.');
-        }
-
-        this.googleStates.delete(state);
 
         const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
         const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET');
@@ -747,12 +719,4 @@ export class AuthService {
         };
     }
 
-    private cleanupExpiredGoogleStates(): void {
-        const now = Date.now();
-        for (const [state, data] of this.googleStates.entries()) {
-            if (data.expiresAt < now) {
-                this.googleStates.delete(state);
-            }
-        }
-    }
 }

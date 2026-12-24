@@ -51,12 +51,15 @@ export class AnalyzePositionDto {
 }
 
 export class AnalyzeGameDto {
-    @ApiProperty({
-        description: 'PGN of the game to analyze',
+    @ApiPropertyOptional({
+        description:
+            'Deprecated and ignored: the PGN stored with the game is always analyzed. ' +
+            'Accepted only for backward compatibility with older clients.',
         example: '1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 1-0',
     })
+    @IsOptional()
     @IsString()
-    pgn: string;
+    pgn?: string;
 
     @ApiPropertyOptional({
         description: 'Analysis depth per move (10-25)',
@@ -71,7 +74,18 @@ export class AnalyzeGameDto {
     depth?: number = 20;
 
     @ApiPropertyOptional({
-        description: 'Whether to analyze opening book moves',
+        description: 'Candidate lines computed per position (1-5). Defaults to 2.',
+        example: 2,
+    })
+    @IsOptional()
+    @IsInt()
+    @Min(1)
+    @Max(5)
+    @Type(() => Number)
+    multiPv?: number;
+
+    @ApiPropertyOptional({
+        description: 'Deprecated: book moves are always detected from the opening table.',
         default: false,
     })
     @IsOptional()
@@ -133,8 +147,17 @@ export class PositionAnalysisResponseDto {
     @ApiProperty({ description: 'Depth reached' })
     depth: number;
 
-    @ApiProperty({ description: 'Position evaluation', type: EvaluationDto })
+    @ApiProperty({ description: 'Position evaluation (relative to the side to move)', type: EvaluationDto })
     evaluation: EvaluationDto;
+
+    @ApiPropertyOptional({ description: 'Centipawns from white\'s perspective (null for mate)', nullable: true })
+    evaluationWhite?: number | null;
+
+    @ApiPropertyOptional({ description: 'Mate distance from white\'s perspective (null if not mate)', nullable: true })
+    mateInWhite?: number | null;
+
+    @ApiPropertyOptional({ description: 'Win/draw/loss estimate (percent) from white\'s perspective' })
+    winProbability?: { white: number; draw: number; black: number };
 
     @ApiProperty({ description: 'Best move in UCI format' })
     bestMove: string;

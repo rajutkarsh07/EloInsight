@@ -287,6 +287,26 @@ export class SyncService {
     }
 
     /**
+     * Look up a linked account that is eligible for syncing.
+     */
+    async findSyncableAccount(accountId: string): Promise<LinkedAccountInfo | null> {
+        const account = await this.prisma.linkedAccount.findFirst({
+            where: { id: accountId, syncEnabled: true, isActive: true },
+        });
+        if (!account) {
+            return null;
+        }
+        return {
+            id: account.id,
+            userId: account.userId,
+            platform: account.platform as Platform,
+            platformUsername: account.platformUsername,
+            lastSyncAt: account.lastSyncAt || undefined,
+            syncEnabled: account.syncEnabled,
+        };
+    }
+
+    /**
      * Sync a specific user by user ID
      */
     async syncUser(userId: string): Promise<SyncJobResult[]> {

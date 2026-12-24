@@ -1,7 +1,13 @@
-import { Controller, Post, Get, Param, HttpCode, HttpStatus, Logger } from '@nestjs/common';
+import { Controller, Post, Get, Param, HttpCode, HttpStatus, Logger, UseGuards, NotFoundException } from '@nestjs/common';
 import { SyncService } from './sync.service';
+import { InternalApiKeyGuard } from '../common/internal-api-key.guard';
 
+/**
+ * Internal sync API. Every route requires the shared INTERNAL_API_KEY
+ * (see InternalApiKeyGuard); /health is served by a separate, public controller.
+ */
 @Controller('sync')
+@UseGuards(InternalApiKeyGuard)
 export class SyncController {
     private readonly logger = new Logger(SyncController.name);
 
@@ -34,6 +40,16 @@ export class SyncController {
     @HttpCode(HttpStatus.ACCEPTED)
     async syncAccount(@Param('accountId') accountId: string) {
         this.logger.log(`Manual sync triggered for account: ${accountId}`);
+
+        const account = await this.syncService.findSyncableAccount(accountId);
+        if (!account) {
+            throw new NotFoundException('Linked account not found or sync disabled');
+        }
+
+        // Start sync in background
+        this.syncService.syncAccount(account).catch(error => {
+            this.logger.error(`Sync failed for account ${accountId}: ${error}`);
+        });
 
         return {
             message: 'Sync started',

@@ -1,206 +1,17 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { RotateCw, AlertTriangle, XCircle, MinusCircle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Star, Zap, Check, ArrowLeft, Target, BookOpen, RefreshCw, Undo2, FlaskConical, Loader2, ChevronDown, TrendingUp, Copy, CheckCircle, Crosshair, Clock, Play, Pause, Volume2, VolumeX, Keyboard, X, Lightbulb, PlayCircle } from 'lucide-react';
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine, ReferenceDot } from 'recharts';
+import { RotateCw, AlertTriangle, XCircle, MinusCircle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Star, Zap, Check, ArrowLeft, Target, BookOpen, RefreshCw, Undo2, FlaskConical, Loader2, ChevronDown, TrendingUp, Copy, CheckCircle, Crosshair, Clock, Play, Pause, Volume2, VolumeX, Keyboard, Lightbulb, PlayCircle } from 'lucide-react';
 import ChessBoardViewer from '../components/chess/ChessBoardViewer';
 import { Chess } from 'chess.js';
 import { apiClient } from '../services/apiClient';
 import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
-
-// Interface for exploration position analysis response
-interface ExplorationEvaluation {
-    evaluation: number | null;
-    mateIn: number | null;
-    bestMove: string | null;
-    bestMoveUci: string | null;
-    loading: boolean;
-}
-
-interface MoveAnalysis {
-    moveNumber: number;
-    halfMove: number;
-    fen: string;
-    evaluation: number | null;
-    mateIn: number | null;
-    bestMove: string;
-    bestMoveUci?: string | null; // UCI format for arrow display
-    playedMove: string;
-    playedMoveUci?: string | null; // UCI format for last move highlight (e.g., "e2e4")
-    classification: string;
-    centipawnLoss: number | null;
-    isBlunder: boolean;
-    isMistake: boolean;
-    isInaccuracy: boolean;
-    isBrilliant: boolean;
-    isGood: boolean;
-    isBest: boolean;
-    pv: string[];
-    depth: number | null;
-    // Time analysis fields (optional - may not be available for all games)
-    timeSpent?: number | null; // Time spent on move in milliseconds
-    clockAfter?: string | null; // Remaining clock time after move
-}
-
-// Extract destination square from SAN notation (e.g., "Nf3" -> "f3", "e4" -> "e4", "Qxd5" -> "d5")
-// Note: For castling, this returns undefined - castling is handled separately
-const extractDestinationSquare = (san: string): string | undefined => {
-    if (!san) return undefined;
-
-    // Castling doesn't have a simple destination square
-    if (san === 'O-O' || san === 'O-O-O') {
-        return undefined; // Will be handled separately
-    }
-
-    // Remove check/checkmate symbols and promotion piece (but keep the destination)
-    // e.g., "h8=Q+" -> "h8", "exd8=Q#" -> "d8"
-    const cleaned = san.replace(/[+#]/g, '').replace(/=[QRBN]/, '');
-    // Match the last two characters that form a valid square (letter a-h + number 1-8)
-    const match = cleaned.match(/([a-h][1-8])$/);
-    return match ? match[1] : undefined;
-};
-
-// Parse FEN to get piece positions as a map: square -> piece
-const parseFenToSquares = (fen: string): Record<string, string> => {
-    const pieces: Record<string, string> = {};
-    const [position] = fen.split(' ');
-    const rows = position.split('/');
-
-    for (let rowIdx = 0; rowIdx < 8; rowIdx++) {
-        const row = rows[rowIdx];
-        let colIdx = 0;
-        for (const char of row) {
-            if (char >= '1' && char <= '8') {
-                colIdx += parseInt(char);
-            } else {
-                const square = String.fromCharCode(97 + colIdx) + (8 - rowIdx);
-                pieces[square] = char;
-                colIdx++;
-            }
-        }
-    }
-    return pieces;
-};
-
-// Find the source square by comparing two FENs (before and after a move)
-const findSourceSquare = (fenBefore: string, fenAfter: string, destinationSquare: string | undefined, playedMove?: string): string | undefined => {
-    if (!fenBefore || !fenAfter || !destinationSquare) return undefined;
-
-    const before = parseFenToSquares(fenBefore);
-    const after = parseFenToSquares(fenAfter);
-
-    // Handle castling first (O-O or O-O-O notation)
-    if (playedMove === 'O-O' || playedMove === 'O-O-O') {
-        // Determine the row based on which side castled (check if white or black king moved)
-        const row = after['g1']?.toLowerCase() === 'k' || after['c1']?.toLowerCase() === 'k' ? '1' : '8';
-        return 'e' + row; // King always starts on e-file
-    }
-
-    // The piece that moved TO the destination
-    const movedPiece = after[destinationSquare];
-    if (!movedPiece) return undefined;
-
-    // Handle promotion: pawn becomes queen/rook/bishop/knight
-    // Look for a pawn that disappeared from an adjacent file on the previous rank
-    const isPromotion = playedMove?.includes('=');
-    if (isPromotion) {
-        const destCol = destinationSquare.charCodeAt(0) - 97; // 0-7
-        const destRow = parseInt(destinationSquare[1]);
-
-        // Pawn promotes on rank 8 (white) or rank 1 (black)
-        // Source is one rank behind the destination
-        const sourceRow = destRow === 8 ? 7 : 2; // If promoted to 8, came from 7; if to 1, came from 2
-
-        // Check same file first (non-capture promotion)
-        const sameFileSource = String.fromCharCode(97 + destCol) + sourceRow;
-        if (before[sameFileSource]?.toLowerCase() === 'p' && !after[sameFileSource]) {
-            return sameFileSource;
-        }
-
-        // Check adjacent files (capture promotion)
-        for (const colOffset of [-1, 1]) {
-            const srcCol = destCol + colOffset;
-            if (srcCol >= 0 && srcCol <= 7) {
-                const captureSource = String.fromCharCode(97 + srcCol) + sourceRow;
-                if (before[captureSource]?.toLowerCase() === 'p' && !after[captureSource]) {
-                    return captureSource;
-                }
-            }
-        }
-    }
-
-    // Standard move: find where this piece came FROM
-    // Look for a square that had the same piece before but is now empty or different
-    for (const square of Object.keys(before)) {
-        if (square === destinationSquare) continue;
-
-        // Same piece type was here before, and now it's gone or different
-        if (before[square] === movedPiece && after[square] !== movedPiece) {
-            return square;
-        }
-    }
-
-    // Handle castling: if king moved 2 squares, source is the original king position
-    if (movedPiece.toLowerCase() === 'k') {
-        const destCol = destinationSquare.charCodeAt(0) - 97;
-        const destRow = destinationSquare[1];
-        // Check for castling (king on e-file moving to c or g)
-        if (destCol === 2 || destCol === 6) { // c or g file
-            const kingSourceSquare = 'e' + destRow;
-            if (before[kingSourceSquare]?.toLowerCase() === 'k') {
-                return kingSourceSquare;
-            }
-        }
-    }
-
-    // Fallback for any piece that disappeared and destination has a piece
-    // Find any square where a piece vanished
-    for (const square of Object.keys(before)) {
-        if (square === destinationSquare) continue;
-        if (before[square] && !after[square]) {
-            // This square had a piece and now it's empty - could be our source
-            return square;
-        }
-    }
-
-    return undefined;
-};
-
-interface GameMetrics {
-    accuracy: number;
-    acpl: number;
-    blunders: number;
-    mistakes: number;
-    inaccuracies: number;
-    brilliantMoves: number;
-    goodMoves: number;
-    bookMoves: number;
-    performanceRating: number | null;
-}
-
-interface GameInfo {
-    id: string;
-    platform: string;
-    whitePlayer: string;
-    blackPlayer: string;
-    result: string;
-    timeControl: string;
-    playedAt: string;
-    openingName?: string;
-    pgn: string;
-}
-
-interface FullAnalysis {
-    gameId: string;
-    status: string;
-    game: GameInfo;
-    whiteMetrics: GameMetrics;
-    blackMetrics: GameMetrics;
-    moves: MoveAnalysis[];
-    analysisDepth: number;
-    engineVersion: string;
-    analyzedAt: string;
-}
+import type { ExplorationEvaluation, FullAnalysis, MoveAnalysis, ServerKeyMoment, WinProbability } from '../types/analysis';
+import { EQUAL_WIN_PROBABILITY, STARTING_FEN, evalBarPercent, fenBeforeMove, moveWhiteEval, moverOf, sideToMove, toWhitePerspective } from '../lib/analysis/evaluation';
+import type { WhiteEval } from '../lib/analysis/evaluation';
+import ReviewGraph from '../components/analysis/ReviewGraph';
+import KeyboardShortcutsModal from '../components/analysis/KeyboardShortcutsModal';
+import { extractDestinationSquare, findSourceSquare } from '../lib/analysis/boardSquares';
 
 const AnalysisViewer = () => {
     const { gameId } = useParams();
@@ -223,6 +34,7 @@ const AnalysisViewer = () => {
         bestMove: null,
         bestMoveUci: null,
         loading: false,
+        winProbability: null,
     });
     const explorationAbortRef = useRef<AbortController | null>(null);
 
@@ -287,6 +99,7 @@ const AnalysisViewer = () => {
             bestMove: null,
             bestMoveUci: null,
             loading: false,
+            winProbability: null,
         });
     }, []);
 
@@ -334,6 +147,9 @@ const AnalysisViewer = () => {
                 };
                 bestMove: string;
                 pv: string[];
+                evaluationWhite?: number | null;
+                mateInWhite?: number | null;
+                winProbability?: WinProbability;
             }>('/analysis/position', {
                 fen: move.fen,
                 depth: 18, // Good balance of speed and accuracy
@@ -353,22 +169,13 @@ const AnalysisViewer = () => {
                 bestMoveUci = response.pv[0];
             }
 
-            // Determine whose turn it is from the FEN
-            const fenParts = move.fen.split(' ');
-            const isWhiteTurn = fenParts[1] === 'w';
-
-            // The evaluation from the API is from the perspective of the side to move
-            // We need to normalize it to White's perspective for consistent display
-            let evaluation = response.evaluation.centipawns ?? null;
-            let mateIn = response.evaluation.mateIn ?? null;
-
-            // If it's Black's turn, the eval is from Black's perspective, so flip it
-            if (!isWhiteTurn && evaluation !== null) {
-                evaluation = -evaluation;
-            }
-            if (!isWhiteTurn && mateIn !== null) {
-                mateIn = -mateIn;
-            }
+            // The API sends the score from white's perspective; older API
+            // versions only sent it relative to the side to move.
+            const white = response.evaluationWhite !== undefined || response.mateInWhite !== undefined
+                ? { evaluation: response.evaluationWhite ?? null, mateIn: response.mateInWhite ?? null }
+                : toWhitePerspective(move.fen, response.evaluation.centipawns ?? null, response.evaluation.mateIn ?? null);
+            const evaluation = white.evaluation;
+            const mateIn = white.mateIn;
 
             setExplorationEval({
                 evaluation,
@@ -376,6 +183,7 @@ const AnalysisViewer = () => {
                 bestMove: response.bestMove,
                 bestMoveUci,
                 loading: false,
+                winProbability: response.winProbability ?? null,
             });
         } catch (err) {
             console.error('Failed to analyze exploration position:', err);
@@ -410,13 +218,10 @@ const AnalysisViewer = () => {
         if (!bestMoveUci || bestMoveUci.length < 4) return;
 
         // Get the FEN before this move was played
-        const startingFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-        const fenBeforeMove = currentMoveIndex === 1 
-            ? startingFen 
-            : analysis.moves[currentMoveIndex - 2]?.fen || startingFen;
+        const fenBefore = fenBeforeMove(analysis.moves, currentMoveIndex - 1);
 
         try {
-            const chess = new Chess(fenBeforeMove);
+            const chess = new Chess(fenBefore);
             
             // Parse the UCI move
             const from = bestMoveUci.slice(0, 2);
@@ -484,7 +289,8 @@ const AnalysisViewer = () => {
 
 
     const currentFen = useMemo(() => {
-        const startingFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+        // Games imported from a custom position start from that position
+        const startingFen = analysis?.moves[0]?.fenBefore || STARTING_FEN;
 
         // If in exploration mode, use the exploration FEN
         if (isExplorationMode && explorationFen) {
@@ -515,131 +321,21 @@ const AnalysisViewer = () => {
         }
     }, [currentFen]);
 
-    // Calculate win probability from centipawn evaluation
-    // Using the formula: winProb = 50 + 50 * (2 / (1 + exp(-0.004 * centipawns)) - 1)
-    const calculateWinProbability = useCallback((centipawns: number | null, mateIn: number | null): { white: number; draw: number; black: number } => {
-        if (mateIn !== null) {
-            // Mate found or checkmate delivered
-            if (mateIn > 0) {
-                // White has mate in N moves
-                return { white: 100, draw: 0, black: 0 };
-            } else if (mateIn < 0) {
-                // Black has mate in N moves
-                return { white: 0, draw: 0, black: 100 };
-            } else {
-                // mateIn === 0 means checkmate has been delivered
-                // Use the game result to determine who won
-                if (analysis?.game.result) {
-                    const result = analysis.game.result.toUpperCase();
-                    if (result.includes('WHITE') || result === '1-0') {
-                        return { white: 100, draw: 0, black: 0 };
-                    } else if (result.includes('BLACK') || result === '0-1') {
-                        return { white: 0, draw: 0, black: 100 };
-                    }
-                }
-                // Fallback: determine by whose turn it is (they are checkmated)
-                // At checkmate, the side to move has lost
-                // currentMoveIndex tells us the last move played
-                // Even index (0,2,4...) = White just moved = Black's turn = Black is mated = White wins
-                // Odd index (1,3,5...) = Black just moved = White's turn = White is mated = Black wins
-                const lastMoveIndex = currentMoveIndex - 1;
-                if (lastMoveIndex >= 0) {
-                    const isWhiteLastMove = lastMoveIndex % 2 === 0;
-                    return isWhiteLastMove 
-                        ? { white: 100, draw: 0, black: 0 }  // White delivered checkmate
-                        : { white: 0, draw: 0, black: 100 }; // Black delivered checkmate
-                }
-                return { white: 50, draw: 0, black: 50 };
-            }
+    // Win probability of the displayed position, as computed by the API
+    const currentWinProbability = useMemo((): WinProbability => {
+        if (isExplorationMode) {
+            return explorationEval.winProbability ?? EQUAL_WIN_PROBABILITY;
         }
-        
-        if (centipawns === null) {
-            return { white: 50, draw: 0, black: 50 };
-        }
-        
-        // Convert centipawns to win probability using sigmoid function
-        const winProb = 50 + 50 * (2 / (1 + Math.exp(-0.004 * centipawns)) - 1);
-        
-        // Estimate draw probability (higher near 0 eval)
-        const drawProb = Math.max(0, 20 - Math.abs(centipawns) / 25);
-        
-        // Adjust win/loss probabilities for draw
-        const adjustedWhite = Math.max(0, Math.min(100, winProb - drawProb / 2));
-        const adjustedBlack = Math.max(0, Math.min(100, 100 - winProb - drawProb / 2));
-        
-        return {
-            white: Math.round(adjustedWhite),
-            draw: Math.round(drawProb),
-            black: Math.round(adjustedBlack),
-        };
-    }, [analysis, currentMoveIndex]);
+        if (!analysis || currentMoveIndex === 0) return EQUAL_WIN_PROBABILITY;
+        return analysis.moves[currentMoveIndex - 1]?.winProbability ?? EQUAL_WIN_PROBABILITY;
+    }, [analysis, currentMoveIndex, isExplorationMode, explorationEval.winProbability]);
 
-    // Find key moments (biggest evaluation swings)
+    // Key moments (biggest evaluation swings), computed by the API
     const keyMoments = useMemo(() => {
-        if (!analysis || analysis.moves.length < 2) return [];
-        
-        const moments: Array<{
-            moveIndex: number;
-            move: MoveAnalysis;
-            evalSwing: number;
-            type: 'blunder' | 'mistake' | 'brilliant' | 'turning_point';
-            description: string;
-        }> = [];
-        
-        for (let i = 1; i < analysis.moves.length; i++) {
-            const currentMove = analysis.moves[i];
-            const prevMove = analysis.moves[i - 1];
-            
-            // Calculate eval swing (normalized to white's perspective)
-            const isBlackMove = i % 2 === 1;
-            let prevEval = prevMove.evaluation ?? 0;
-            let currEval = currentMove.evaluation ?? 0;
-            
-            // Normalize to white's perspective
-            if (i % 2 === 0) { // After white's move
-                prevEval = -(prevMove.evaluation ?? 0);
-                currEval = -(currentMove.evaluation ?? 0);
-            }
-            
-            const evalSwing = Math.abs(currEval - prevEval);
-            
-            // Identify key moments based on classification and eval swing
-            if (currentMove.classification === 'blunder' || evalSwing > 200) {
-                moments.push({
-                    moveIndex: i + 1,
-                    move: currentMove,
-                    evalSwing,
-                    type: currentMove.classification === 'blunder' ? 'blunder' : 
-                          currentMove.classification === 'brilliant' ? 'brilliant' : 'turning_point',
-                    description: currentMove.classification === 'blunder' 
-                        ? `${isBlackMove ? 'Black' : 'White'} blunders with ${currentMove.playedMove}`
-                        : currentMove.classification === 'brilliant'
-                        ? `Brilliant ${currentMove.playedMove}!`
-                        : `Game-changing ${currentMove.playedMove}`,
-                });
-            } else if (currentMove.classification === 'brilliant') {
-                moments.push({
-                    moveIndex: i + 1,
-                    move: currentMove,
-                    evalSwing,
-                    type: 'brilliant',
-                    description: `Brilliant ${currentMove.playedMove}!`,
-                });
-            } else if (currentMove.classification === 'mistake' && evalSwing > 100) {
-                moments.push({
-                    moveIndex: i + 1,
-                    move: currentMove,
-                    evalSwing,
-                    type: 'mistake',
-                    description: `${isBlackMove ? 'Black' : 'White'} mistakes with ${currentMove.playedMove}`,
-                });
-            }
-        }
-        
-        // Sort by eval swing and take top 5
-        return moments
-            .sort((a, b) => b.evalSwing - a.evalSwing)
-            .slice(0, 5);
+        if (!analysis?.insights) return [];
+        return analysis.insights.keyMoments
+            .map((moment: ServerKeyMoment) => ({ ...moment, move: analysis.moves[moment.moveIndex - 1] }))
+            .filter((moment): moment is ServerKeyMoment & { move: MoveAnalysis } => moment.move !== undefined);
     }, [analysis]);
 
     // Time Analysis - calculate time stats for each player
@@ -649,9 +345,9 @@ const AnalysisViewer = () => {
         const whiteTimes: number[] = [];
         const blackTimes: number[] = [];
         
-        analysis.moves.forEach((move, idx) => {
+        analysis.moves.forEach((move) => {
             if (move.timeSpent && move.timeSpent > 0) {
-                if (idx % 2 === 0) {
+                if (moverOf(move) === 'white') {
                     whiteTimes.push(move.timeSpent);
                 } else {
                     blackTimes.push(move.timeSpent);
@@ -682,7 +378,7 @@ const AnalysisViewer = () => {
             moveTimeData: analysis.moves.map((move, idx) => ({
                 moveIndex: idx + 1,
                 time: move.timeSpent || 0,
-                isWhite: idx % 2 === 0,
+                isWhite: moverOf(move) === 'white',
                 playedMove: move.playedMove,
             })),
         };
@@ -698,141 +394,14 @@ const AnalysisViewer = () => {
         return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
     };
 
-    // Phase Breakdown - Calculate stats by game phase with all classifications
-    const phaseBreakdown = useMemo(() => {
-        if (!analysis || analysis.moves.length === 0) return null;
+    // Phase Breakdown - stats by game phase, computed by the API
+    const phaseBreakdown = analysis?.insights?.phaseBreakdown ?? null;
 
-        const totalMoves = analysis.moves.length;
-        // Rough phase boundaries: Opening (first 10 moves each = 20 half-moves), 
-        // Middlegame (until ~40 half-moves), Endgame (rest)
-        const openingEnd = Math.min(20, totalMoves);
-        const middlegameEnd = Math.min(40, totalMoves);
-
-        const calculatePhaseStats = (startIdx: number, endIdx: number, color: 'white' | 'black') => {
-            let totalCpLoss = 0;
-            let moveCount = 0;
-            let brilliant = 0;
-            let best = 0;
-            let good = 0;
-            let book = 0;
-            let inaccuracies = 0;
-            let mistakes = 0;
-            let blunders = 0;
-
-            for (let i = startIdx; i < endIdx; i++) {
-                const move = analysis.moves[i];
-                const isWhiteMove = i % 2 === 0;
-                if ((color === 'white' && isWhiteMove) || (color === 'black' && !isWhiteMove)) {
-                    totalCpLoss += move.centipawnLoss || 0;
-                    moveCount++;
-                    
-                    // Count each classification
-                    switch (move.classification) {
-                        case 'brilliant': brilliant++; break;
-                        case 'best': best++; break;
-                        case 'good': case 'excellent': case 'great': good++; break;
-                        case 'book': book++; break;
-                        case 'inaccuracy': inaccuracies++; break;
-                        case 'mistake': mistakes++; break;
-                        case 'blunder': blunders++; break;
-                    }
-                }
-            }
-
-            return {
-                acpl: moveCount > 0 ? totalCpLoss / moveCount : 0,
-                moves: moveCount,
-                brilliant,
-                best,
-                good,
-                book,
-                inaccuracies,
-                mistakes,
-                blunders,
-            };
-        };
-
-        return {
-            opening: {
-                white: calculatePhaseStats(0, openingEnd, 'white'),
-                black: calculatePhaseStats(0, openingEnd, 'black'),
-            },
-            middlegame: {
-                white: calculatePhaseStats(openingEnd, middlegameEnd, 'white'),
-                black: calculatePhaseStats(openingEnd, middlegameEnd, 'black'),
-            },
-            endgame: {
-                white: calculatePhaseStats(middlegameEnd, totalMoves, 'white'),
-                black: calculatePhaseStats(middlegameEnd, totalMoves, 'black'),
-            },
-        };
-    }, [analysis]);
-
-    // Suggested Focus Areas based on mistakes
+    // Suggested Focus Areas for the user's side, computed by the API
     const suggestedFocusAreas = useMemo(() => {
-        if (!analysis || !phaseBreakdown) return [];
-
-        const suggestions: Array<{ area: string; reason: string; priority: 'high' | 'medium' | 'low' }> = [];
-        const userColor = getUserColor(analysis);
-        const metrics = userColor === 'white' ? analysis.whiteMetrics : analysis.blackMetrics;
-        const phases = phaseBreakdown;
-
-        // Check opening phase
-        const openingStats = userColor === 'white' ? phases.opening.white : phases.opening.black;
-        if (openingStats.acpl > 30 || openingStats.mistakes + openingStats.blunders > 1) {
-            suggestions.push({
-                area: 'Opening Preparation',
-                reason: `High ACPL (${openingStats.acpl.toFixed(0)}) in the opening phase`,
-                priority: openingStats.blunders > 0 ? 'high' : 'medium',
-            });
-        }
-
-        // Check middlegame phase
-        const middlegameStats = userColor === 'white' ? phases.middlegame.white : phases.middlegame.black;
-        if (middlegameStats.blunders > 0) {
-            suggestions.push({
-                area: 'Tactical Awareness',
-                reason: `${middlegameStats.blunders} blunder(s) in the middlegame`,
-                priority: 'high',
-            });
-        }
-        if (middlegameStats.mistakes > 1) {
-            suggestions.push({
-                area: 'Calculation & Visualization',
-                reason: `${middlegameStats.mistakes} mistakes in middlegame complications`,
-                priority: 'medium',
-            });
-        }
-
-        // Check endgame phase
-        const endgameStats = userColor === 'white' ? phases.endgame.white : phases.endgame.black;
-        if (endgameStats.moves > 5 && (endgameStats.acpl > 40 || endgameStats.mistakes + endgameStats.blunders > 0)) {
-            suggestions.push({
-                area: 'Endgame Technique',
-                reason: `Errors in the endgame phase (ACPL: ${endgameStats.acpl.toFixed(0)})`,
-                priority: endgameStats.blunders > 0 ? 'high' : 'medium',
-            });
-        }
-
-        // General suggestions based on overall metrics
-        if (metrics.blunders >= 2) {
-            suggestions.push({
-                area: 'Blunder Prevention',
-                reason: `${metrics.blunders} total blunders - practice "checks, captures, threats"`,
-                priority: 'high',
-            });
-        }
-
-        if (metrics.inaccuracies > 5) {
-            suggestions.push({
-                area: 'Positional Understanding',
-                reason: `${metrics.inaccuracies} inaccuracies suggest positional gaps`,
-                priority: 'low',
-            });
-        }
-
-        return suggestions.slice(0, 3); // Return top 3 suggestions
-    }, [analysis, phaseBreakdown, getUserColor]);
+        if (!analysis?.insights) return [];
+        return analysis.insights.focusAreas[getUserColor(analysis)] ?? [];
+    }, [analysis, getUserColor]);
 
     // Play move sound
     const playMoveSound = useCallback((classification: string, isCapture: boolean, isCheck: boolean) => {
@@ -1052,22 +621,18 @@ const AnalysisViewer = () => {
         // If playedMoveUci is not available, derive it by comparing FENs
         if (!lastMoveUci) {
             // Get the FEN before this move (previous position)
-            const startingFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-            const previousFen = currentMoveIndex <= 1
-                ? startingFen
-                : analysis.moves[currentMoveIndex - 2]?.fen || startingFen;
+            const previousFen = fenBeforeMove(analysis.moves, currentMoveIndex - 1);
             const currentFenVal = move.fen;
+            const castlingRow = sideToMove(previousFen) === 'white' ? '1' : '8';
 
             // Handle castling destination square
             let castlingDestination = destinationSquare;
             if (move.playedMove === 'O-O') {
                 // Kingside castling - king goes to g1 or g8
-                const row = currentMoveIndex % 2 === 1 ? '1' : '8'; // White moves on odd indices
-                castlingDestination = 'g' + row;
+                castlingDestination = 'g' + castlingRow;
             } else if (move.playedMove === 'O-O-O') {
                 // Queenside castling - king goes to c1 or c8
-                const row = currentMoveIndex % 2 === 1 ? '1' : '8';
-                castlingDestination = 'c' + row;
+                castlingDestination = 'c' + castlingRow;
             }
 
             // Find source square by comparing FENs
@@ -1123,37 +688,7 @@ const AnalysisViewer = () => {
         return evalPawns > 0 ? `+${evalPawns.toFixed(1)}` : evalPawns.toFixed(1);
     };
 
-    const getEvalBarWidth = (evaluation: number | null, mateIn: number | null): number => {
-        if (mateIn !== null) {
-            if (mateIn > 0) {
-                return 100; // White has mate
-            } else if (mateIn < 0) {
-                return 0; // Black has mate
-            } else {
-                // mateIn === 0 means checkmate delivered
-                // Use game result or move index to determine
-                if (analysis?.game.result) {
-                    const result = analysis.game.result.toUpperCase();
-                    if (result.includes('WHITE') || result === '1-0') {
-                        return 100;
-                    } else if (result.includes('BLACK') || result === '0-1') {
-                        return 0;
-                    }
-                }
-                // Fallback: determine by whose turn it is
-                const lastMoveIndex = currentMoveIndex - 1;
-                if (lastMoveIndex >= 0) {
-                    const isWhiteLastMove = lastMoveIndex % 2 === 0;
-                    return isWhiteLastMove ? 100 : 0;
-                }
-                return 50;
-            }
-        }
-        if (evaluation === null) return 50;
-        // Scale evaluation: -500 to +500 centipawns maps to 0% to 100%
-        const scaled = Math.max(-500, Math.min(500, evaluation));
-        return ((scaled + 500) / 1000) * 100;
-    };
+    const getEvalBarWidth = (e: WhiteEval): number => evalBarPercent(e);
 
     const getCurrentEval = useCallback(() => {
         // If in exploration mode, return exploration evaluation
@@ -1161,34 +696,19 @@ const AnalysisViewer = () => {
             return {
                 evaluation: explorationEval.evaluation ?? 0,
                 mateIn: explorationEval.mateIn,
+                matedSide: explorationEval.mateIn === 0 && explorationFen ? sideToMove(explorationFen) : null,
                 loading: explorationEval.loading,
             };
         }
 
-        if (!analysis || currentMoveIndex === 0) return { evaluation: 0, mateIn: null, loading: false };
+        if (!analysis || currentMoveIndex === 0) return { evaluation: 0, mateIn: null, matedSide: null, loading: false };
         const move = analysis.moves[currentMoveIndex - 1];
+        if (!move) return { evaluation: 0, mateIn: null, matedSide: null, loading: false };
 
-        // Normalize to White's perspective
-        // currentMoveIndex - 1 gives us the array index (0-based)
-        // Index 0, 2, 4... = White's moves (even), Index 1, 3, 5... = Black's moves (odd)
-        const isBlackMove = (currentMoveIndex - 1) % 2 === 1;
-
-        let evaluation = move?.evaluation ?? 0;
-        let mateIn = move?.mateIn ?? null;
-
-        // Flip values to White's perspective
-        // The evaluation in the database (EvalAfter) is from the perspective of the side to move NEXT.
-        // - After White's move (even index): Next is Black. Eval is Black's perspective. Flip it.
-        // - After Black's move (odd index): Next is White. Eval is White's perspective. Keep it.
-        if (!isBlackMove) {
-            evaluation = -evaluation;
-            if (mateIn !== null) {
-                mateIn = -mateIn;
-            }
-        }
-
-        return { evaluation, mateIn, loading: false };
-    }, [analysis, currentMoveIndex, isExplorationMode, explorationEval]);
+        // White's perspective, as sent by the API
+        const white = moveWhiteEval(move);
+        return { evaluation: white.evaluation ?? 0, mateIn: white.mateIn, matedSide: white.matedSide, loading: false };
+    }, [analysis, currentMoveIndex, isExplorationMode, explorationEval, explorationFen]);
 
     const formatTimeControl = (tc: string): string => {
         if (!tc || tc === '-') return '-';
@@ -1206,89 +726,6 @@ const AnalysisViewer = () => {
         if (accuracy >= 70) return 'text-yellow-400';
         if (accuracy >= 60) return 'text-orange-400';
         return 'text-red-400';
-    };
-
-    // Calculate "Game Rating" based on accuracy and move quality
-    // Similar to Chess.com's "You played like a XXXX" feature
-    const calculateGameRating = useCallback((metrics: GameMetrics): number => {
-        const { accuracy, brilliantMoves, goodMoves, inaccuracies, mistakes, blunders } = metrics;
-        
-        // Base rating from accuracy (mapping accuracy to rating brackets)
-        // This is the core of the calculation
-        let baseRating: number;
-        if (accuracy >= 98) baseRating = 2800;
-        else if (accuracy >= 95) baseRating = 2500;
-        else if (accuracy >= 92) baseRating = 2300;
-        else if (accuracy >= 90) baseRating = 2100;
-        else if (accuracy >= 87) baseRating = 1900;
-        else if (accuracy >= 84) baseRating = 1750;
-        else if (accuracy >= 80) baseRating = 1600;
-        else if (accuracy >= 75) baseRating = 1450;
-        else if (accuracy >= 70) baseRating = 1300;
-        else if (accuracy >= 65) baseRating = 1150;
-        else if (accuracy >= 60) baseRating = 1000;
-        else if (accuracy >= 55) baseRating = 900;
-        else if (accuracy >= 50) baseRating = 800;
-        else if (accuracy >= 40) baseRating = 650;
-        else baseRating = 500;
-
-        // Interpolate within the bracket for smoother ratings
-        // E.g., 93% accuracy should be between 2300 and 2500
-        const accuracyBonuses = [
-            { min: 95, max: 98, low: 2500, high: 2800 },
-            { min: 92, max: 95, low: 2300, high: 2500 },
-            { min: 90, max: 92, low: 2100, high: 2300 },
-            { min: 87, max: 90, low: 1900, high: 2100 },
-            { min: 84, max: 87, low: 1750, high: 1900 },
-            { min: 80, max: 84, low: 1600, high: 1750 },
-            { min: 75, max: 80, low: 1450, high: 1600 },
-            { min: 70, max: 75, low: 1300, high: 1450 },
-            { min: 65, max: 70, low: 1150, high: 1300 },
-            { min: 60, max: 65, low: 1000, high: 1150 },
-        ];
-
-        for (const bracket of accuracyBonuses) {
-            if (accuracy >= bracket.min && accuracy < bracket.max) {
-                const ratio = (accuracy - bracket.min) / (bracket.max - bracket.min);
-                baseRating = bracket.low + ratio * (bracket.high - bracket.low);
-                break;
-            }
-        }
-
-        // Move quality adjustments
-        // Brilliant moves significantly boost the rating
-        const brilliantBonus = brilliantMoves * 75;
-        
-        // Good/Best moves give a small boost
-        const goodBonus = goodMoves * 5;
-        
-        // Penalties for bad moves
-        const inaccuracyPenalty = inaccuracies * 15;
-        const mistakePenalty = mistakes * 40;
-        const blunderPenalty = blunders * 100;
-
-        // Calculate final rating
-        let gameRating = baseRating + brilliantBonus + goodBonus - inaccuracyPenalty - mistakePenalty - blunderPenalty;
-
-        // Clamp to reasonable bounds
-        gameRating = Math.max(100, Math.min(3500, gameRating));
-
-        return Math.round(gameRating);
-    }, []);
-
-    // Get rating description based on the calculated rating
-    const getRatingDescription = (rating: number): string => {
-        if (rating >= 2700) return 'Super GM';
-        if (rating >= 2500) return 'Grandmaster';
-        if (rating >= 2300) return 'Master';
-        if (rating >= 2100) return 'Expert';
-        if (rating >= 1900) return 'Class A';
-        if (rating >= 1700) return 'Class B';
-        if (rating >= 1500) return 'Class C';
-        if (rating >= 1300) return 'Class D';
-        if (rating >= 1100) return 'Class E';
-        if (rating >= 900) return 'Beginner';
-        return 'Novice';
     };
 
     // Get rating color gradient
@@ -1320,7 +757,7 @@ const AnalysisViewer = () => {
             .map((move, idx) => ({
                 move,
                 index: idx + 1, // 1-based index for display
-                isWhite: idx % 2 === 0,
+                isWhite: moverOf(move) === 'white',
             }))
             .filter(item => classifications.includes(item.move.classification));
     }, [analysis]);
@@ -1329,308 +766,6 @@ const AnalysisViewer = () => {
     const toggleQualityCategory = useCallback((category: string) => {
         setExpandedQualityCategory(prev => prev === category ? null : category);
     }, []);
-
-    // Chess.com-style Review Graph using Recharts Area Chart
-    const ReviewGraph = ({ moves, currentIndex, onMoveClick }: {
-        moves: MoveAnalysis[];
-        currentIndex: number;
-        onMoveClick: (index: number) => void;
-    }) => {
-        // Use ref to track container and dimensions
-        const containerRef = useRef<HTMLDivElement>(null);
-        const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
-        
-        useEffect(() => {
-            const updateDimensions = () => {
-                if (containerRef.current) {
-                    const { width, height } = containerRef.current.getBoundingClientRect();
-                    if (width > 0 && height > 0) {
-                        setDimensions({ width, height });
-                    }
-                }
-            };
-            
-            // Initial measurement after a short delay
-            const timer = setTimeout(updateDimensions, 50);
-            
-            // Also listen for resize
-            window.addEventListener('resize', updateDimensions);
-            
-            return () => {
-                clearTimeout(timer);
-                window.removeEventListener('resize', updateDimensions);
-            };
-        }, []);
-        
-        // Prepare data for Recharts
-        const chartData = useMemo(() => {
-            // Start with equal position
-            const data: Array<{
-                moveIndex: number;
-                moveNumber: string;
-                evaluation: number;
-                displayEval: string;
-                playedMove: string;
-                classification: string;
-                isNotable: boolean;
-            }> = [{
-                moveIndex: 0,
-                moveNumber: 'Start',
-                evaluation: 0,
-                displayEval: '0.0',
-                playedMove: '',
-                classification: '',
-                isNotable: false,
-            }];
-
-            moves.forEach((move, index) => {
-                // Convert centipawns to pawns, handle mate
-                // IMPORTANT: Stockfish gives eval from the perspective of the side to move NEXT (EvalAfter)
-                // - After White's move (even index): Next is Black. Eval is from Black's perspective. Flip it.
-                // - After Black's move (odd index): Next is White. Eval is from White's perspective. Keep it.
-                const isBlackMove = index % 2 === 1;
-
-                let evalValue = 0;
-                let displayEval = '0.0';
-
-                if (move.mateIn !== null) {
-                    // Mate evaluation
-                    let normalizedMate = move.mateIn;
-                    // Normalize to White's perspective
-                    if (!isBlackMove) {
-                        normalizedMate = -normalizedMate;
-                    }
-                    
-                    // Handle mateIn === 0 (checkmate delivered) specially
-                    if (normalizedMate === 0) {
-                        // Use game result to determine who won
-                        const gameResult = analysis?.game.result?.toUpperCase() || '';
-                        if (gameResult.includes('WHITE') || gameResult === '1-0') {
-                            evalValue = 10; // White won
-                            displayEval = 'M0';
-                        } else if (gameResult.includes('BLACK') || gameResult === '0-1') {
-                            evalValue = -10; // Black won
-                            displayEval = '-M0';
-                        } else {
-                            // Fallback: whoever just moved delivered the checkmate
-                            // Even index = White moved = White delivered checkmate
-                            evalValue = !isBlackMove ? -10 : 10;
-                            displayEval = !isBlackMove ? '-M0' : 'M0';
-                        }
-                    } else {
-                        evalValue = normalizedMate > 0 ? 10 : -10; // Cap mate at ±10
-                        displayEval = normalizedMate > 0 ? `M${Math.abs(move.mateIn)}` : `-M${Math.abs(move.mateIn)}`;
-                    }
-                } else if (move.evaluation !== null) {
-                    // Centipawn evaluation - normalize to White's perspective
-                    let normalizedEval = move.evaluation;
-                    if (!isBlackMove) {
-                        normalizedEval = -normalizedEval;
-                    }
-                    evalValue = Math.max(-10, Math.min(10, normalizedEval / 100)); // Clamp to ±10 pawns
-                    displayEval = evalValue > 0 ? `+${evalValue.toFixed(1)}` : evalValue.toFixed(1);
-                }
-
-                const isNotable = ['brilliant', 'great', 'blunder', 'mistake', 'inaccuracy'].includes(move.classification);
-
-                data.push({
-                    moveIndex: index + 1,
-                    moveNumber: `${Math.floor(index / 2) + 1}${index % 2 === 0 ? '.' : '...'}`,
-                    evaluation: evalValue,
-                    displayEval,
-                    playedMove: move.playedMove,
-                    classification: move.classification,
-                    isNotable,
-                });
-            });
-
-            return data;
-        }, [moves]);
-
-        // Find notable moves for dots
-        const notableMoves = useMemo(() => {
-            return chartData.filter(d => d.isNotable);
-        }, [chartData]);
-
-        const getClassificationColor = (classification: string): string => {
-            switch (classification) {
-                case 'brilliant': return '#22d3ee';
-                case 'great': return '#3b82f6';
-                case 'inaccuracy': return '#facc15';
-                case 'mistake': return '#f97316';
-                case 'blunder': return '#ef4444';
-                default: return '#a1a1aa';
-            }
-        };
-
-        // Custom tooltip
-        const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: Array<{ payload: typeof chartData[number] }> }) => {
-            if (!active || !payload || !payload[0]) return null;
-
-            const data = payload[0].payload;
-            if (data.moveIndex === 0) return null;
-
-            return (
-                <div className="bg-zinc-800/95 border border-zinc-700 rounded-lg px-3 py-2 shadow-xl backdrop-blur-sm">
-                    <div className="flex items-center gap-2 mb-1">
-                        <span className="text-xs text-zinc-400">{data.moveNumber}</span>
-                        <span className="font-semibold text-white">{data.playedMove}</span>
-                        {data.classification && (
-                            <span
-                                className="w-2 h-2 rounded-full"
-                                style={{ backgroundColor: getClassificationColor(data.classification) }}
-                            />
-                        )}
-                    </div>
-                    <div className="flex items-center gap-1">
-                        <span className="text-xs text-zinc-500">Eval:</span>
-                        <span className={cn(
-                            "font-mono text-sm font-bold",
-                            data.evaluation > 0 ? "text-white" :
-                                data.evaluation < 0 ? "text-zinc-400" : "text-zinc-300"
-                        )}>
-                            {data.displayEval}
-                        </span>
-                    </div>
-                </div>
-            );
-        };
-
-        // Handle chart click - using type assertion for recharts compatibility
-        const handleChartClick = (data: unknown) => {
-            const chartData = data as { activePayload?: Array<{ payload: { moveIndex: number } }> } | null;
-            if (chartData && chartData.activePayload && chartData.activePayload[0]) {
-                const moveIndex = chartData.activePayload[0].payload.moveIndex;
-                if (moveIndex > 0) {
-                    onMoveClick(moveIndex);
-                }
-            }
-        };
-
-        return (
-            <div className="bg-zinc-900/95 rounded-xl border border-zinc-800/80 overflow-hidden">
-                {/* Header */}
-                <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800/60">
-                    <span className="text-sm font-medium text-zinc-300">Evaluation Graph</span>
-                    <div className="flex items-center gap-4 text-xs text-zinc-500">
-                        <span className="flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-sm bg-white/80"></span>
-                            White
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-sm bg-zinc-600"></span>
-                            Black
-                        </span>
-                    </div>
-                </div>
-
-                {/* Chart */}
-                <div ref={containerRef} className="h-32 w-full px-2" style={{ minWidth: 200, minHeight: 128 }}>
-                    {dimensions.width > 0 && dimensions.height > 0 ? (
-                        <AreaChart
-                            width={dimensions.width}
-                            height={dimensions.height}
-                            data={chartData}
-                            margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
-                            onClick={handleChartClick}
-                        >
-                            <defs>
-                                <linearGradient id="positiveGradient" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#ffffff" stopOpacity={0.4} />
-                                    <stop offset="100%" stopColor="#ffffff" stopOpacity={0.05} />
-                                </linearGradient>
-                                <linearGradient id="negativeGradient" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#27272a" stopOpacity={0.05} />
-                                    <stop offset="100%" stopColor="#27272a" stopOpacity={0.6} />
-                                </linearGradient>
-                            </defs>
-
-                            {/* Center reference line (equal position) */}
-                            <ReferenceLine y={0} stroke="rgba(113, 113, 122, 0.4)" strokeDasharray="3 3" />
-
-                            {/* Current move indicator */}
-                            {currentIndex > 0 && (
-                                <ReferenceLine
-                                    x={currentIndex}
-                                    stroke="#22c55e"
-                                    strokeWidth={2}
-                                />
-                            )}
-
-                            <XAxis
-                                dataKey="moveIndex"
-                                hide
-                                type="number"
-                                domain={[0, 'dataMax']}
-                            />
-                            <YAxis
-                                hide
-                                domain={[-10, 10]}
-                                type="number"
-                            />
-                            <Tooltip
-                                content={<CustomTooltip />}
-                                cursor={{ stroke: 'rgba(255,255,255,0.2)', strokeWidth: 1 }}
-                            />
-
-                            {/* Area for positive values (white advantage) */}
-                            <Area
-                                type="monotone"
-                                dataKey="evaluation"
-                                stroke="rgba(200, 200, 210, 0.8)"
-                                strokeWidth={1.5}
-                                fill="url(#positiveGradient)"
-                                fillOpacity={1}
-                                baseValue={0}
-                                isAnimationActive={false}
-                            />
-
-                            {/* Notable move markers */}
-                            {notableMoves.map((move) => (
-                                <ReferenceDot
-                                    key={move.moveIndex}
-                                    x={move.moveIndex}
-                                    y={move.evaluation}
-                                    r={4}
-                                    fill={getClassificationColor(move.classification)}
-                                    stroke="rgba(0,0,0,0.3)"
-                                    strokeWidth={1}
-                                />
-                            ))}
-                        </AreaChart>
-                    ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                            <div className="w-6 h-6 border-2 border-zinc-600 border-t-zinc-400 rounded-full animate-spin" />
-                        </div>
-                    )}
-                </div>
-
-                {/* Legend */}
-                <div className="flex items-center justify-center gap-4 px-4 py-2 border-t border-zinc-800/60 text-[10px] text-zinc-500">
-                    <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-cyan-400"></span>
-                        Brilliant
-                    </span>
-                    <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                        Great
-                    </span>
-                    <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-yellow-400"></span>
-                        Inaccuracy
-                    </span>
-                    <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-orange-500"></span>
-                        Mistake
-                    </span>
-                    <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-red-500"></span>
-                        Blunder
-                    </span>
-                </div>
-            </div>
-        );
-    };
 
     if (loading) {
         return (
@@ -1860,7 +995,7 @@ const AnalysisViewer = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* Win Probability */}
                 {(() => {
-                    const winProb = calculateWinProbability(currentEval.evaluation, currentEval.mateIn);
+                    const winProb = currentWinProbability;
                     return (
                         <div className="bg-zinc-900/95 rounded-xl border border-zinc-800/80 p-4">
                             <div className="flex items-center justify-between mb-3">
@@ -1979,7 +1114,7 @@ const AnalysisViewer = () => {
                                         ? "bg-gradient-to-t from-amber-200 to-amber-100"
                                         : "bg-gradient-to-t from-zinc-100 to-white"
                                 )}
-                                style={{ height: `${getEvalBarWidth(currentEval.evaluation, currentEval.mateIn)}%` }}
+                                style={{ height: `${getEvalBarWidth(currentEval)}%` }}
                             />
                             <div className="absolute inset-0 flex items-center justify-center">
                                 {currentEval.loading ? (
@@ -2998,8 +2133,9 @@ const AnalysisViewer = () => {
 
                     {/* Game Rating - "You played like a XXXX" */}
                     {(() => {
-                        const whiteGameRating = calculateGameRating(analysis.whiteMetrics);
-                        const blackGameRating = calculateGameRating(analysis.blackMetrics);
+                        // Computed by the API ("You played like a XXXX")
+                        const whiteGameRating = analysis.insights?.gameRating.white ?? analysis.whiteMetrics.performanceRating ?? 0;
+                        const blackGameRating = analysis.insights?.gameRating.black ?? analysis.blackMetrics.performanceRating ?? 0;
                         
                         return (
                             <div className="bg-gradient-to-br from-indigo-900/30 to-purple-900/20 rounded-xl p-4 border border-indigo-500/30 backdrop-blur-sm">
@@ -3021,7 +2157,7 @@ const AnalysisViewer = () => {
                                         )}>
                                             {whiteGameRating}
                                         </span>
-                                        <span className="text-[9px] text-zinc-500">{getRatingDescription(whiteGameRating)}</span>
+                                        <span className="text-[9px] text-zinc-500">{analysis.insights?.ratingDescription.white ?? ''}</span>
                                     </div>
                                     
                                     {/* Black Game Rating */}
@@ -3036,7 +2172,7 @@ const AnalysisViewer = () => {
                                         )}>
                                             {blackGameRating}
                                         </span>
-                                        <span className="text-[9px] text-zinc-500">{getRatingDescription(blackGameRating)}</span>
+                                        <span className="text-[9px] text-zinc-500">{analysis.insights?.ratingDescription.black ?? ''}</span>
                                     </div>
                                 </div>
                                 
@@ -3191,103 +2327,7 @@ const AnalysisViewer = () => {
             </div>
 
             {/* Keyboard Shortcuts Modal */}
-            {showShortcuts && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-zinc-900 rounded-2xl border border-zinc-700 shadow-2xl max-w-md w-full max-h-[80vh] overflow-y-auto">
-                        <div className="flex items-center justify-between p-4 border-b border-zinc-800">
-                            <div className="flex items-center gap-2">
-                                <Keyboard className="h-5 w-5 text-blue-400" />
-                                <h2 className="text-lg font-semibold text-white">Keyboard Shortcuts</h2>
-                            </div>
-                            <button
-                                onClick={() => setShowShortcuts(false)}
-                                className="p-1.5 rounded-lg hover:bg-zinc-800 transition-colors"
-                            >
-                                <X className="h-5 w-5 text-zinc-400" />
-                            </button>
-                        </div>
-                        
-                        <div className="p-4 space-y-4">
-                            {/* Navigation */}
-                            <div>
-                                <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Navigation</h3>
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Previous move</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">←</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Next move</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">→</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Go to start</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">Home</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Go to end</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">End</kbd>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Playback */}
-                            <div>
-                                <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Playback</h3>
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Play/Pause auto-play</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">Space</kbd>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Board */}
-                            <div>
-                                <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Board</h3>
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Flip board</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">F</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Copy FEN</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">C</kbd>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Other */}
-                            <div>
-                                <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Other</h3>
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Toggle sound</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">M</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Show shortcuts</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">?</kbd>
-                                    </div>
-                                    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-zinc-800/50">
-                                        <span className="text-sm text-zinc-300">Exit exploration / Close</span>
-                                        <kbd className="px-2 py-0.5 rounded bg-zinc-700 text-xs font-mono text-zinc-300">Esc</kbd>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="p-4 border-t border-zinc-800">
-                            <button
-                                onClick={() => setShowShortcuts(false)}
-                                className="w-full py-2 px-4 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-lg transition-colors"
-                            >
-                                Got it!
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            {showShortcuts && <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />}
         </div>
     );
 };

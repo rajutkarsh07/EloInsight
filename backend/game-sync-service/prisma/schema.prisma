@@ -38,6 +38,7 @@ model User {
   openingStatistics OpeningStatistics[]
   syncJobs          SyncJob[]
   analysisJobs      AnalysisJob[]
+  aiRequests        AiRequest[]
 
   @@index([email], map: "idx_users_email")
   @@index([username], map: "idx_users_username")
@@ -233,6 +234,10 @@ model Analysis {
   goodMovesBlack      Int @default(0) @map("good_moves_black")
   bookMovesWhite      Int @default(0) @map("book_moves_white")
   bookMovesBlack      Int @default(0) @map("book_moves_black")
+  greatMovesWhite     Int @default(0) @map("great_moves_white")
+  greatMovesBlack     Int @default(0) @map("great_moves_black")
+  missedWinsWhite     Int @default(0) @map("missed_wins_white")
+  missedWinsBlack     Int @default(0) @map("missed_wins_black")
 
   // Performance ratings
   performanceRatingWhite Int? @map("performance_rating_white")
@@ -259,15 +264,25 @@ model Analysis {
 
 /// Individual position analysis (per-move evaluations)
 model PositionAnalysis {
-  id         String @id @default(uuid()) @db.Uuid
-  analysisId String @map("analysis_id") @db.Uuid
-  moveNumber Int    @map("move_number")
-  halfMove   Int    @map("half_move")
-  fen        String @db.Text
+  id         String  @id @default(uuid()) @db.Uuid
+  analysisId String  @map("analysis_id") @db.Uuid
+  moveNumber Int     @map("move_number")
+  halfMove   Int     @map("half_move")
+  fen        String  @db.Text // Position AFTER the move
+  fenBefore  String? @map("fen_before") @db.Text // Position BEFORE the move (NULL for rows written before 2026-12)
 
-  // Evaluation
+  // Evaluation of `fen` (after the move), relative to the side to move in `fen`
+  // (i.e. the opponent of the player who made this move), per UCI convention.
   evaluation Int? // Centipawns (NULL for mate)
-  mateIn     Int? @map("mate_in") // Positive: white mates, Negative: black mates
+  mateIn     Int? @map("mate_in") // Positive: side to move in `fen` mates; 0: side to move is checkmated
+
+  // Evaluation of `fenBefore`, relative to the player making this move
+  evaluationBefore Int? @map("evaluation_before")
+  mateInBefore     Int? @map("mate_in_before")
+
+  // Top engine lines from `fenBefore` (MultiPV), best first:
+  // [{ rank, moveUci, moveSan, evaluation: { centipawns?, mateIn?, isMate }, pv: string[] }]
+  candidateLines Json? @map("candidate_lines")
 
   // Moves
   bestMove      String  @map("best_move") @db.VarChar(10)
@@ -297,7 +312,9 @@ model PositionAnalysis {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   // Relations
-  analysis Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  analysis     Analysis          @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  explanations MoveExplanation[]
+  aiRequests   AiRequest[]
 
   @@index([analysisId], map: "idx_position_analysis_id")
   @@index([analysisId, moveNumber], map: "idx_position_move")
@@ -512,6 +529,9 @@ model AnalysisJob {
   errorMessage String? @map("error_message") @db.Text
   retryCount   Int     @default(0) @map("retry_count")
 
+  // Durable queue correlation (BullMQ job id)
+  queueJobId String? @map("queue_job_id") @db.VarChar(120)
+
   // Timestamps
   startedAt   DateTime? @map("started_at") @db.Timestamptz
   completedAt DateTime? @map("completed_at") @db.Timestamptz
@@ -526,6 +546,7 @@ model AnalysisJob {
   @@index([userId], map: "idx_analysis_jobs_user")
   @@index([status, priority(sort: Desc)], map: "idx_analysis_jobs_status")
   @@index([createdAt(sort: Desc)], map: "idx_analysis_jobs_created")
+  @@index([queueJobId], map: "idx_analysis_jobs_queue_job")
   @@map("analysis_jobs")
 }
 
@@ -608,4 +629,71 @@ enum JobStatus {
   COMPLETED @map("completed")
   FAILED    @map("failed")
   CANCELLED @map("cancelled")
+}
+
+// ============================================
+// AI COACH
+// ============================================
+
+// AI-generated explanation of one analysed move. Deleted with its
+// position_analysis row (and so with the analysis, game and user).
+// `cache_key` is the hash of (position, kind, prompt id/version, schema
+// version, provider, model, facts hash); see src/coach/domain/cache-key.ts.
+model MoveExplanation {
+  id                 String   @id @default(uuid()) @db.Uuid
+  positionAnalysisId String   @map("position_analysis_id") @db.Uuid
+  cacheKey           String   @unique(map: "uq_move_explanations_cache_key") @map("cache_key") @db.VarChar(100)
+  kind               String   @db.VarChar(20)
+  promptId           String   @map("prompt_id") @db.VarChar(60)
+  promptVersion      Int      @map("prompt_version")
+  schemaVersion      Int      @map("schema_version")
+  provider           String   @db.VarChar(30)
+  model              String   @db.VarChar(80)
+  factsHash          String   @map("facts_hash") @db.Char(64)
+  // Validated, grounded explanation (MoveExplanation schema)
+  content            Json
+  inputTokens        Int      @default(0) @map("input_tokens")
+  outputTokens       Int      @default(0) @map("output_tokens")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  positionAnalysis PositionAnalysis @relation(fields: [positionAnalysisId], references: [id], onDelete: Cascade)
+
+  @@index([positionAnalysisId], map: "idx_move_explanations_position")
+  @@map("move_explanations")
+}
+
+// One row per call to an AI provider, for quotas, spend and failure
+// monitoring. Holds no prompt or response text. Links are cleared (not
+// cascaded) when the user or analysis is deleted, so spend totals survive.
+model AiRequest {
+  id                 String   @id @default(uuid()) @db.Uuid
+  userId             String?  @map("user_id") @db.Uuid
+  positionAnalysisId String?  @map("position_analysis_id") @db.Uuid
+  feature            String   @db.VarChar(40)
+  kind               String?  @db.VarChar(20)
+  provider           String   @db.VarChar(30)
+  model              String   @db.VarChar(80)
+  promptId           String?  @map("prompt_id") @db.VarChar(60)
+  promptVersion      Int?     @map("prompt_version")
+  cacheKey           String?  @map("cache_key") @db.VarChar(100)
+  // success | invalid_output | ungrounded | refused | truncated | timeout | rate_limited | provider_error
+  outcome            String   @db.VarChar(30)
+  errorCode          String?  @map("error_code") @db.VarChar(60)
+  attempts           Int      @default(1)
+  inputTokens        Int      @default(0) @map("input_tokens")
+  outputTokens       Int      @default(0) @map("output_tokens")
+  cacheReadTokens    Int      @default(0) @map("cache_read_tokens")
+  cacheWriteTokens   Int      @default(0) @map("cache_write_tokens")
+  // Estimated cost in millionths of a US dollar
+  costMicroUsd       Int      @default(0) @map("cost_micro_usd")
+  latencyMs          Int      @default(0) @map("latency_ms")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user             User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  positionAnalysis PositionAnalysis? @relation(fields: [positionAnalysisId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_ai_requests_user_created")
+  @@index([createdAt(sort: Desc)], map: "idx_ai_requests_created")
+  @@index([outcome, createdAt(sort: Desc)], map: "idx_ai_requests_outcome")
+  @@map("ai_requests")
 }

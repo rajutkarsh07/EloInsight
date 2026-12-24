@@ -19,12 +19,20 @@ async function bootstrap() {
         }),
     );
 
-    // CORS
-    app.enableCors({
-        origin: process.env.CORS_ORIGIN || '*',
-        methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-        credentials: true,
-    });
+    // CORS: game-sync is an internal service called server-to-server by the
+    // API gateway, so browsers are not allowed by default. Set CORS_ORIGIN
+    // explicitly to allow specific origins (never a credentialed wildcard).
+    if (process.env.CORS_ORIGIN) {
+        app.enableCors({
+            origin: process.env.CORS_ORIGIN.split(',').map((o) => o.trim()),
+            methods: ['GET', 'POST'],
+            credentials: true,
+        });
+    }
+
+    if (!process.env.INTERNAL_API_KEY) {
+        logger.warn('INTERNAL_API_KEY is not set: /sync/* endpoints will reject all requests');
+    }
 
     // Get port from config
     const configService = app.get(ConfigService);
