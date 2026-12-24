@@ -15,7 +15,7 @@ GOLINT=golangci-lint
 # Proto parameters
 PROTOC=protoc
 PROTO_DIR=proto
-PROTO_OUT=proto
+PROTO_OUT=.
 
 all: proto build
 

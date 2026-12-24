@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import * as https from 'https';
 import { GamesController } from './games.controller';
+import { GameSyncClient } from './game-sync.client';
 import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
 
@@ -21,5 +22,6 @@ const httpsAgent = isDev
         PrismaModule,
     ],
     controllers: [GamesController],
+    providers: [GameSyncClient],
 })
 export class GamesModule { }

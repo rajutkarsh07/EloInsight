@@ -25,6 +25,10 @@ type Engine struct {
 	config  Config
 	ready   bool
 	version string
+	// multiPV is the MultiPV value currently set inside the engine process.
+	// Engines are pooled and reused across requests, so this must be tracked
+	// explicitly rather than compared against the static config.
+	multiPV int
 }
 
 // Config holds engine configuration
@@ -47,6 +51,9 @@ type Evaluation struct {
 	TimeMs     int64
 	PV         []string
 	MultiPV    int
+
+	hasScore bool // line contained "score cp" or "score mate"
+	isBound  bool // score was an aspiration-window lowerbound/upperbound
 }
 
 // AnalysisResult holds the complete analysis result
@@ -126,8 +133,9 @@ func (e *Engine) initialize() error {
 	if err := e.sendCommand(fmt.Sprintf("setoption name Hash value %d", e.config.Hash)); err != nil {
 		return err
 	}
+	e.multiPV = 1 // UCI default
 	if e.config.MultiPV > 1 {
-		if err := e.sendCommand(fmt.Sprintf("setoption name MultiPV value %d", e.config.MultiPV)); err != nil {
+		if err := e.SetMultiPV(e.config.MultiPV); err != nil {
 			return err
 		}
 	}
@@ -167,7 +175,25 @@ func (e *Engine) SetMultiPV(count int) error {
 	if count < 1 || count > 10 {
 		return errors.New("MultiPV must be between 1 and 10")
 	}
-	return e.sendCommand(fmt.Sprintf("setoption name MultiPV value %d", count))
+	if err := e.sendCommand(fmt.Sprintf("setoption name MultiPV value %d", count)); err != nil {
+		return err
+	}
+	e.multiPV = count
+	return nil
+}
+
+// ensureMultiPV sets MultiPV on the engine only when it differs from the value
+// currently active in the process. Returns the effective MultiPV.
+func (e *Engine) ensureMultiPV(multiPV int) (int, error) {
+	if multiPV <= 0 {
+		multiPV = 1
+	}
+	if multiPV != e.multiPV {
+		if err := e.SetMultiPV(multiPV); err != nil {
+			return 0, err
+		}
+	}
+	return multiPV, nil
 }
 
 // AnalyzePosition analyzes a FEN position to a given depth
@@ -176,11 +202,9 @@ func (e *Engine) AnalyzePosition(fen string, depth int, multiPV int) (*AnalysisR
 		return nil, errors.New("engine not ready")
 	}
 
-	// Set MultiPV if different from config
-	if multiPV > 0 && multiPV != e.config.MultiPV {
-		if err := e.SetMultiPV(multiPV); err != nil {
-			return nil, err
-		}
+	multiPV, err := e.ensureMultiPV(multiPV)
+	if err != nil {
+		return nil, err
 	}
 
 	// Set position
@@ -202,10 +226,9 @@ func (e *Engine) AnalyzePositionWithTime(fen string, timeMs int, multiPV int) (*
 		return nil, errors.New("engine not ready")
 	}
 
-	if multiPV > 0 && multiPV != e.config.MultiPV {
-		if err := e.SetMultiPV(multiPV); err != nil {
-			return nil, err
-		}
+	multiPV, err := e.ensureMultiPV(multiPV)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := e.sendCommand(fmt.Sprintf("position fen %s", fen)); err != nil {
@@ -219,38 +242,14 @@ func (e *Engine) AnalyzePositionWithTime(fen string, timeMs int, multiPV int) (*
 	return e.readAnalysisResult(fen, multiPV)
 }
 
-// readAnalysisResult reads and parses the engine output
+// readAnalysisResult reads and parses the engine output until "bestmove".
 func (e *Engine) readAnalysisResult(fen string, multiPV int) (*AnalysisResult, error) {
-	result := &AnalysisResult{
-		FEN:         fen,
-		Evaluations: make([]Evaluation, 0),
-	}
-
-	evalMap := make(map[int]*Evaluation) // Track evaluations by MultiPV number
+	collector := newSearchCollector()
 
 	for e.stdout.Scan() {
 		line := e.stdout.Text()
 		e.logger.Debug("Engine output", zap.String("line", line))
-
-		if strings.HasPrefix(line, "info") && strings.Contains(line, "depth") {
-			eval := parseInfoLine(line)
-			if eval != nil {
-				pvNum := eval.MultiPV
-				if pvNum == 0 {
-					pvNum = 1
-				}
-				evalMap[pvNum] = eval
-			}
-		}
-
-		if strings.HasPrefix(line, "bestmove") {
-			parts := strings.Fields(line)
-			if len(parts) >= 2 {
-				result.BestMove = parts[1]
-			}
-			if len(parts) >= 4 && parts[2] == "ponder" {
-				result.PonderMove = parts[3]
-			}
+		if collector.Feed(line) {
 			break
 		}
 	}
@@ -259,13 +258,70 @@ func (e *Engine) readAnalysisResult(fen string, multiPV int) (*AnalysisResult, e
 		return nil, e.stdout.Err()
 	}
 
-	// Convert map to slice, ordered by MultiPV number
+	return collector.Result(fen, multiPV), nil
+}
+
+// searchCollector accumulates UCI "info" output for one search. It is kept
+// separate from the process I/O so the parsing rules can be unit tested.
+type searchCollector struct {
+	evalMap    map[int]*Evaluation
+	bestMove   string
+	ponderMove string
+}
+
+func newSearchCollector() *searchCollector {
+	return &searchCollector{evalMap: make(map[int]*Evaluation)}
+}
+
+// Feed processes one line of engine output. It returns true once the search
+// has finished ("bestmove" received).
+func (c *searchCollector) Feed(line string) bool {
+	if strings.HasPrefix(line, "info ") {
+		eval := parseInfoLine(line)
+		// Only lines that carry an exact score describe a principal variation.
+		// "currmove"/"hashfull" progress lines have no score (and would reset
+		// the evaluation to 0cp), and aspiration-window lines report only an
+		// upper/lower bound, not the evaluation.
+		if eval != nil && eval.hasScore && !eval.isBound {
+			pvNum := eval.MultiPV
+			if pvNum == 0 {
+				pvNum = 1
+			}
+			if prev, ok := c.evalMap[pvNum]; !ok || eval.Depth >= prev.Depth {
+				c.evalMap[pvNum] = eval
+			}
+		}
+		return false
+	}
+
+	if strings.HasPrefix(line, "bestmove") {
+		parts := strings.Fields(line)
+		// "bestmove (none)" is sent for checkmate / stalemate positions.
+		if len(parts) >= 2 && parts[1] != "(none)" {
+			c.bestMove = parts[1]
+		}
+		if len(parts) >= 4 && parts[2] == "ponder" {
+			c.ponderMove = parts[3]
+		}
+		return true
+	}
+	return false
+}
+
+// Result builds the AnalysisResult, ordering lines by MultiPV rank.
+func (c *searchCollector) Result(fen string, multiPV int) *AnalysisResult {
+	result := &AnalysisResult{
+		FEN:         fen,
+		Evaluations: make([]Evaluation, 0, len(c.evalMap)),
+		BestMove:    c.bestMove,
+		PonderMove:  c.ponderMove,
+	}
 	maxPV := multiPV
-	if maxPV == 0 {
+	if maxPV <= 0 {
 		maxPV = 1
 	}
 	for i := 1; i <= maxPV; i++ {
-		if eval, ok := evalMap[i]; ok {
+		if eval, ok := c.evalMap[i]; ok {
 			result.Evaluations = append(result.Evaluations, *eval)
 			if i == 1 {
 				result.Depth = eval.Depth
@@ -273,8 +329,7 @@ func (e *Engine) readAnalysisResult(fen string, multiPV int) (*AnalysisResult, e
 			}
 		}
 	}
-
-	return result, nil
+	return result
 }
 
 // parseInfoLine parses a UCI info line
@@ -301,10 +356,15 @@ func parseInfoLine(line string) *Evaluation {
 				if parts[i+1] == "cp" && i+2 < len(parts) {
 					eval.Centipawns, _ = strconv.Atoi(parts[i+2])
 					eval.IsMate = false
+					eval.hasScore = true
 				} else if parts[i+1] == "mate" && i+2 < len(parts) {
 					mateIn, _ := strconv.Atoi(parts[i+2])
 					eval.MateIn = &mateIn
 					eval.IsMate = true
+					eval.hasScore = true
+				}
+				if i+3 < len(parts) && (parts[i+3] == "lowerbound" || parts[i+3] == "upperbound") {
+					eval.isBound = true
 				}
 			}
 		case "nodes":
