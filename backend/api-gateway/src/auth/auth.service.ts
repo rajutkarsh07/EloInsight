@@ -7,6 +7,16 @@ import * as bcrypt from 'bcrypt';
 import { UserRole, UserRoles } from './auth.types';
 import { OAuthStateStore } from './oauth-state.store';
 
+/** What an OAuth login hands the frontend, via a one-time login code. */
+export interface OAuthLoginResult {
+    provider: 'lichess' | 'google';
+    username: string;
+    isNewUser: boolean;
+    accessToken: string;
+    refreshToken: string;
+    expiresIn: number;
+}
+
 export interface AuthUser {
     id: string;
     email: string;
@@ -275,6 +285,31 @@ export class AuthService {
 
         // Return updated user with linked accounts
         return this.getUserById(userId);
+    }
+
+    // ============ OAuth login codes ============
+
+    // After an OAuth login the gateway redirects the browser to the frontend.
+    // Tokens must never ride in that URL (history, logs, Referer), so the
+    // redirect carries only this opaque, single-use code, which the frontend
+    // trades for the tokens via POST /auth/exchange.
+    private static readonly LOGIN_CODE_TTL_SECONDS = 60;
+
+    async createLoginCode(result: OAuthLoginResult): Promise<string> {
+        const code = crypto.randomBytes(32).toString('base64url');
+        await this.oauthStates.put(`login-code:${code}`, result, AuthService.LOGIN_CODE_TTL_SECONDS);
+        return code;
+    }
+
+    /** Redeem a login code exactly once; throws if unknown, used or expired. */
+    async exchangeLoginCode(code: string): Promise<OAuthLoginResult> {
+        const result = typeof code === 'string' && code.length > 0 && code.length <= 128
+            ? await this.oauthStates.take<OAuthLoginResult>(`login-code:${code}`)
+            : null;
+        if (!result) {
+            throw new UnauthorizedException('Invalid or expired login code');
+        }
+        return result;
     }
 
     // ============ Lichess OAuth Methods ============
