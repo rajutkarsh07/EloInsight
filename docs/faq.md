@@ -171,10 +171,10 @@ Yes, we provide a REST API for programmatic access. API documentation is availab
 Absolutely! We welcome contributions. See [contributing.md](contributing.md) for guidelines.
 
 ### How can I report bugs?
-Report bugs on our [GitHub Issues](https://github.com/yourusername/EloInsight/issues) page.
+Report bugs on our [GitHub Issues](https://github.com/rajutkarsh07/EloInsight/issues) page.
 
 ### How can I request features?
-Submit feature requests on [GitHub Discussions](https://github.com/yourusername/EloInsight/discussions).
+Submit feature requests on [GitHub Discussions](https://github.com/rajutkarsh07/EloInsight/discussions).
 
 ## Performance & Limits
 
@@ -273,7 +273,7 @@ If analysis is stuck for >10 minutes:
 4. Contact support if issue persists
 
 ### I found a bug
-Please report it on [GitHub Issues](https://github.com/yourusername/EloInsight/issues) with:
+Please report it on [GitHub Issues](https://github.com/rajutkarsh07/EloInsight/issues) with:
 - Description of the bug
 - Steps to reproduce
 - Expected vs actual behavior
@@ -284,13 +284,13 @@ Please report it on [GitHub Issues](https://github.com/yourusername/EloInsight/i
 ### How can I get help?
 - **Documentation**: Check our [docs](/)
 - **Discord**: Join our [Discord server](https://discord.gg/eloinsight)
-- **GitHub**: [Discussions](https://github.com/yourusername/EloInsight/discussions)
+- **GitHub**: [Discussions](https://github.com/rajutkarsh07/EloInsight/discussions)
 - **Email**: support@eloinsight.dev
 
 ### How can I stay updated?
 - Follow us on [Twitter](https://twitter.com/eloinsight)
 - Join our [Discord](https://discord.gg/eloinsight)
-- Watch the [GitHub repo](https://github.com/yourusername/EloInsight)
+- Watch the [GitHub repo](https://github.com/rajutkarsh07/EloInsight)
 - Subscribe to our newsletter
 
 ### Can I donate to support the project?
@@ -314,10 +314,10 @@ See our [roadmap](roadmap.md) for planned features.
 We're committed to keeping core features free. Premium features (if added) would be optional extras, not paywalls for existing functionality.
 
 ### Can I vote on features?
-Yes! Join our [Discord](https://discord.gg/eloinsight) or [GitHub Discussions](https://github.com/yourusername/EloInsight/discussions) to vote on features.
+Yes! Join our [Discord](https://discord.gg/eloinsight) or [GitHub Discussions](https://github.com/rajutkarsh07/EloInsight/discussions) to vote on features.
 
 ---
 
 **Didn't find your answer?**
 
-Ask on [Discord](https://discord.gg/eloinsight) or [GitHub Discussions](https://github.com/yourusername/EloInsight/discussions).
+Ask on [Discord](https://discord.gg/eloinsight) or [GitHub Discussions](https://github.com/rajutkarsh07/EloInsight/discussions).

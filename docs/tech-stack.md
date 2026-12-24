@@ -15,7 +15,7 @@ EloInsight uses a modern, polyglot tech stack optimized for performance, develop
 ## Frontend Technologies
 
 ### Core Framework
-**React 18.2+**
+**React 19**
 - Component-based architecture
 - Hooks for state management
 - Concurrent rendering
@@ -105,155 +105,53 @@ EloInsight uses a modern, polyglot tech stack optimized for performance, develop
 - User-centric testing
 - Best practices enforced
 
-**Playwright**
-- E2E testing
-- Cross-browser support
-- Auto-wait functionality
+Tests run in jsdom (`npm test`); there are no browser E2E tests yet.
 
 ## Backend Technologies
 
-### API Gateway & User Service
+### API Gateway (NestJS)
+**NestJS 10 + TypeScript**: the only backend the browser talks to.
+- Auth: JWT (`@nestjs/jwt`, Passport), Lichess OAuth with PKCE, Google OAuth
+- Rate limiting with `@nestjs/throttler`; Swagger docs with `@nestjs/swagger`
+- Prisma ORM for PostgreSQL
+- BullMQ (on Redis) for the game-analysis queue and its in-process worker
+- `@grpc/grpc-js` + `@grpc/proto-loader` to call the Analysis Service
+- Jest + ts-jest for tests, ESLint 9 + typescript-eslint for linting
 
-**NestJS**
-- TypeScript-first framework
-- Modular architecture
-- Built-in dependency injection
-- Excellent documentation
+### Game Sync Service (NestJS)
+**NestJS + TypeScript**
+- `@nestjs/schedule` cron sync (`SYNC_CRON`, every 6 hours by default)
+- Chess.com public API and Lichess API clients with rate limiting and retries
+- Prisma ORM; internal HTTP API guarded by a shared `INTERNAL_API_KEY`
 
-**Key Libraries**:
-```json
-{
-  "@nestjs/core": "^10.0.0",
-  "@nestjs/common": "^10.0.0",
-  "@nestjs/microservices": "^10.0.0",
-  "@nestjs/typeorm": "^10.0.0",
-  "@nestjs/jwt": "^10.0.0",
-  "@nestjs/passport": "^10.0.0",
-  "@nestjs/throttler": "^5.0.0",
-  "@nestjs/websockets": "^10.0.0",
-  "typeorm": "^0.3.17",
-  "passport-jwt": "^4.0.1",
-  "bcrypt": "^5.1.1",
-  "class-validator": "^0.14.0",
-  "class-transformer": "^0.5.1"
-}
-```
-
-### Game Sync & Analysis Engine
-
-**Go 1.21+**
-- High performance
-- Excellent concurrency
-- Low memory footprint
-- Fast compilation
-
-**Key Libraries**:
-```go
-require (
-    github.com/jackc/pgx/v5 v5.4.3        // PostgreSQL driver
-    github.com/notnil/chess v1.9.0         // Chess logic
-    google.golang.org/grpc v1.58.0         // gRPC
-    google.golang.org/protobuf v1.31.0     // Protocol Buffers
-    github.com/redis/go-redis/v9 v9.2.1    // Redis client
-    github.com/rabbitmq/amqp091-go v1.9.0  // RabbitMQ
-    github.com/gin-gonic/gin v1.9.1        // HTTP framework
-)
-```
+### Analysis Service (Go)
+**Go + gRPC**
+- gRPC server (`google.golang.org/grpc`) defined in `proto/analysis.proto`
+- A pool of Stockfish processes driven over UCI
+- `notnil/chess` for move generation, `zap` for logging
+- Stateless: results are returned to the gateway, which persists them
 
 **Why Go?**
-- ✅ Perfect for CPU-intensive tasks
-- ✅ Built-in concurrency (goroutines)
-- ✅ Fast execution (Stockfish communication)
-- ✅ Low resource usage
+- Cheap concurrency for driving many engine processes
+- Small static binaries in the Docker image
 
-### Metadata Service
-
-**Python 3.11+**
-- Rich data science ecosystem
-- Easy to write and maintain
-- Excellent for statistics
-
-**FastAPI**
-- Modern Python web framework
-- Automatic OpenAPI docs
-- Type hints support
-- Async support
-
-**Key Libraries**:
-```python
-fastapi==0.104.0
-uvicorn==0.24.0
-asyncpg==0.29.0          # PostgreSQL async driver
-python-chess==1.999      # Chess library
-numpy==1.26.0            # Numerical computing
-pandas==2.1.0            # Data analysis
-grpcio==1.59.0           # gRPC
-protobuf==4.24.0         # Protocol Buffers
-pydantic==2.4.0          # Data validation
-```
-
-**Why Python?**
-- ✅ Best for data analysis
-- ✅ Rich chess libraries
-- ✅ Easy pattern recognition
-- ✅ Future ML capabilities
+There is no Python service: the statistics and insights the old docs
+attributed to a "Metadata Service" are computed in the API gateway.
 
 ## Infrastructure
 
 ### Database
+**PostgreSQL 16**
+- Schema and migrations in `backend/database/prisma` (Prisma)
+- Users, linked accounts, games, analyses, per-move evaluations, jobs
 
-**PostgreSQL 15+**
-- ACID compliance
-- JSON/JSONB support
-- Full-text search
-- Excellent performance
+### Cache and Queues
+**Redis 7**
+- BullMQ queue for game analysis (requires `maxmemory-policy noeviction`)
+- OAuth `state` values and one-time login codes, shared across gateway instances
+- AI coach cache and dedup locks
 
-**Extensions**:
-```sql
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pg_trgm";  -- Fuzzy text search
-CREATE EXTENSION IF NOT EXISTS "btree_gin"; -- Better indexing
-```
-
-**Why PostgreSQL?**
-- ✅ Robust and reliable
-- ✅ Great JSON support (for PGN data)
-- ✅ Advanced indexing
-- ✅ Open source
-
-### Caching
-
-**Redis 7.0+**
-- In-memory data store
-- Pub/Sub messaging
-- Session storage
-- Rate limiting
-
-**Use Cases**:
-- User sessions
-- API response caching
-- Rate limit counters
-- Real-time pub/sub
-
-### Message Queue
-
-**RabbitMQ 3.12+**
-- Reliable message delivery
-- Multiple queue types
-- Dead letter queues
-- Management UI
-
-**Queue Configuration**:
-```javascript
-{
-  "analysis-queue": {
-    "durable": true,
-    "priority": true,
-    "maxPriority": 10,
-    "deadLetterExchange": "dlx"
-  }
-}
-```
+There is no separate message broker such as RabbitMQ.
 
 ### Chess Engine
 
@@ -326,14 +224,6 @@ linters:
     - staticcheck
 ```
 
-**Black + Pylint** (Python)
-```ini
-[tool.black]
-line-length = 100
-
-[tool.pylint]
-max-line-length = 100
-```
 
 ### Monitoring & Logging
 
@@ -420,7 +310,7 @@ jobs:
 |----------|------|------|--------|
 | TypeScript | Type safety, familiar | Not as fast as Go | ✅ API Gateway |
 | Go | Fast, concurrent | Verbose | ✅ Analysis |
-| Python | Great for data | Slower | ✅ Metadata |
+| Python | Great for data | Slower | ❌ |
 | Rust | Fastest, safe | Steep learning curve | ❌ |
 
 ### Database

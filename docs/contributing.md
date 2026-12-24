@@ -33,7 +33,7 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ### Prerequisites
 - Familiarity with Git and GitHub
-- Knowledge of TypeScript, Go, or Python (depending on what you want to contribute to)
+- Knowledge of TypeScript or Go (depending on what you want to contribute to)
 - Understanding of chess (helpful but not required)
 
 ### Setting Up Development Environment
@@ -47,7 +47,7 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 2. **Add upstream remote**
    ```bash
-   git remote add upstream https://github.com/original/EloInsight.git
+   git remote add upstream https://github.com/rajutkarsh07/EloInsight.git
    ```
 
 3. **Start the infrastructure** (PostgreSQL and Redis)
@@ -256,39 +256,6 @@ go fmt ./...
 golangci-lint run
 ```
 
-### Python
-
-**Style Guide**: PEP 8
-
-```python
-# ✅ Good
-def calculate_statistics(user_id: str) -> UserStatistics:
-    """Calculate comprehensive user statistics.
-    
-    Args:
-        user_id: The user's unique identifier
-        
-    Returns:
-        UserStatistics object with calculated metrics
-    """
-    games = get_user_games(user_id)
-    return UserStatistics(
-        total_games=len(games),
-        win_rate=calculate_win_rate(games),
-    )
-
-# ❌ Bad
-def calc_stats(uid):
-    games = get_user_games(uid)
-    return {'total': len(games)}
-```
-
-**Formatting**:
-```bash
-black .
-pylint src/
-```
-
 ### Testing
 
 **Write tests for**:
@@ -377,7 +344,7 @@ Contributors will be:
 ## Questions?
 
 - **Discord**: [Join our server](https://discord.gg/eloinsight)
-- **GitHub Discussions**: [Ask questions](https://github.com/yourusername/EloInsight/discussions)
+- **GitHub Discussions**: [Ask questions](https://github.com/rajutkarsh07/EloInsight/discussions)
 - **Email**: contributors@eloinsight.dev
 
 ---
