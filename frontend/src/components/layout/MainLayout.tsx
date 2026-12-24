@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, LayoutDashboard, Gamepad2, LogOut, X, Settings as SettingsIcon, BarChart3, Brain, Puzzle } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
+import { ErrorBoundary } from '../ErrorBoundary';
 
 const MainLayout = () => {
     const navigate = useNavigate();
+    const { pathname } = useLocation();
     const { user, logout } = useAuth();
     const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -132,7 +134,10 @@ const MainLayout = () => {
             {/* Main Content */}
             <main className="lg:pl-64 pt-16 lg:pt-0 min-h-screen transition-all duration-300">
                 <div className="container mx-auto p-4 lg:p-8 max-w-7xl animate-fade-in-up">
-                    <Outlet />
+                    {/* A crashing page keeps the sidebar usable; navigating away clears the error. */}
+                    <ErrorBoundary resetKey={pathname}>
+                        <Outlet />
+                    </ErrorBoundary>
                 </div>
             </main>
         </div>
