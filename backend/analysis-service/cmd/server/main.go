@@ -9,18 +9,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/eloinsight/analysis-service/internal/analyzer"
-	"github.com/eloinsight/analysis-service/internal/config"
-	"github.com/eloinsight/analysis-service/internal/engine"
-	servergrpc "github.com/eloinsight/analysis-service/internal/grpc"
-	"github.com/eloinsight/analysis-service/internal/pool"
-	pb "github.com/eloinsight/analysis-service/proto"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
+
+	"github.com/eloinsight/analysis-service/internal/analyzer"
+	"github.com/eloinsight/analysis-service/internal/config"
+	"github.com/eloinsight/analysis-service/internal/engine"
+	servergrpc "github.com/eloinsight/analysis-service/internal/grpc"
+	"github.com/eloinsight/analysis-service/internal/pool"
+	pb "github.com/eloinsight/analysis-service/proto"
 )
 
 func main() {
@@ -33,7 +34,7 @@ func main() {
 
 	// Setup logger
 	logger := setupLogger(cfg.LogLevel, cfg.LogFormat)
-	defer logger.Sync()
+	defer func() { _ = logger.Sync() }()
 
 	logger.Info("Starting EloInsight Analysis Service",
 		zap.String("grpcPort", cfg.GRPCPort),

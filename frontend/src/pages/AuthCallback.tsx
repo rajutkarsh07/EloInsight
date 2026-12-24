@@ -1,62 +1,92 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { API_BASE_URL } from '../config';
+
+interface OAuthLogin {
+    provider: 'lichess' | 'google';
+    username: string;
+    isNewUser: boolean;
+    accessToken: string;
+    refreshToken: string;
+}
+
+/**
+ * Trade the one-time code from the OAuth redirect for tokens. Plain fetch, not
+ * apiClient: a rejected code must not trigger its 401 refresh-and-redirect.
+ */
+async function exchangeLoginCode(code: string): Promise<OAuthLogin> {
+    const response = await fetch(`${API_BASE_URL}/auth/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+    });
+    if (!response.ok) {
+        throw new Error('This sign-in link is invalid or has expired. Please sign in again.');
+    }
+    const data = await response.json() as Partial<OAuthLogin>;
+    if (typeof data.accessToken !== 'string' || typeof data.refreshToken !== 'string') {
+        throw new Error('Sign-in failed: the server returned no tokens.');
+    }
+    return data as OAuthLogin;
+}
 
 const AuthCallback = () => {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
     const [message, setMessage] = useState('');
+    // The code is single use: StrictMode's double effect must not redeem it twice.
+    const handled = useRef(false);
 
     useEffect(() => {
-        const handleCallback = () => {
-            const lichess = searchParams.get('lichess');
-            const google = searchParams.get('google');
-            const error = searchParams.get('error');
-            const accessToken = searchParams.get('accessToken');
-            const refreshToken = searchParams.get('refreshToken');
-            const username = searchParams.get('username');
-            const isNewUser = searchParams.get('isNewUser') === 'true';
+        if (handled.current) return;
+        handled.current = true;
 
-            if (error) {
-                setStatus('error');
-                setMessage(error);
-                toast.error(`❌ ${error}`);
-                setTimeout(() => navigate('/login'), 13000);
-                return;
-            }
+        const error = searchParams.get('error');
+        const code = searchParams.get('code');
+        // Keep the code out of browser history even though it is single use.
+        window.history.replaceState(null, '', window.location.pathname);
 
-            // Handle both Lichess and Google OAuth callbacks
-            if ((lichess === 'success' || google === 'success') && accessToken && refreshToken) {
-                // Store tokens
+        const fail = (reason: string) => {
+            setStatus('error');
+            setMessage(reason);
+            toast.error(`❌ ${reason}`);
+            setTimeout(() => navigate('/login'), 13000);
+        };
+
+        if (error) {
+            fail(error);
+            return;
+        }
+        if (!code) {
+            fail('Invalid callback parameters');
+            return;
+        }
+
+        exchangeLoginCode(code)
+            .then(({ provider, username, isNewUser, accessToken, refreshToken }) => {
                 localStorage.setItem('accessToken', accessToken);
                 localStorage.setItem('refreshToken', refreshToken);
 
-                const provider = lichess === 'success' ? 'Lichess' : 'Google';
+                const providerName = provider === 'lichess' ? 'Lichess' : 'Google';
                 setStatus('success');
-                setMessage(isNewUser 
-                    ? `Welcome, ${username}! Your account has been created via ${provider}.`
+                setMessage(isNewUser
+                    ? `Welcome, ${username}! Your account has been created via ${providerName}.`
                     : `Welcome back, ${username}!`
                 );
-
-                toast.success(isNewUser 
+                toast.success(isNewUser
                     ? `🎉 Account created! Welcome, ${username}!`
                     : `✅ Logged in as ${username}`
                 );
 
-                // Redirect to dashboard after short delay
+                // Full reload so AuthProvider picks up the new tokens
                 setTimeout(() => {
-                    window.location.href = '/dashboard'; // Full reload to update auth state
+                    window.location.href = '/dashboard';
                 }, 1500);
-            } else {
-                setStatus('error');
-                setMessage('Invalid callback parameters');
-                setTimeout(() => navigate('/login'), 13000);
-            }
-        };
-
-        handleCallback();
+            })
+            .catch((err: unknown) => fail(err instanceof Error ? err.message : 'Sign-in failed'));
     }, [searchParams, navigate]);
 
     return (

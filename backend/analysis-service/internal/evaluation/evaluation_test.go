@@ -159,12 +159,12 @@ func TestCalculateCentipawnLoss(t *testing.T) {
 		isBlack    bool
 		want       int
 	}{
-		{"white improves", 100, 150, false, 0},       // Improvement = 0 loss
-		{"white loses", 100, 50, false, 50},          // Lost 50cp
-		{"white blunders", 100, -200, false, 300},    // Lost 300cp
-		{"black improves", -100, -150, true, 0},      // Improvement = 0 loss
-		{"black loses", -100, -50, true, 50},         // Lost 50cp
-		{"black blunders", -100, 200, true, 300},     // Lost 300cp
+		{"white improves", 100, 150, false, 0},    // Improvement = 0 loss
+		{"white loses", 100, 50, false, 50},       // Lost 50cp
+		{"white blunders", 100, -200, false, 300}, // Lost 300cp
+		{"black improves", -100, -150, true, 0},   // Improvement = 0 loss
+		{"black loses", -100, -50, true, 50},      // Lost 50cp
+		{"black blunders", -100, 200, true, 300},  // Lost 300cp
 		{"equal position stays equal", 0, 0, false, 0},
 	}
 
@@ -384,11 +384,11 @@ func TestCalculatePerformanceRating(t *testing.T) {
 
 func TestIsBrilliantMove(t *testing.T) {
 	tests := []struct {
-		name              string
-		evalBefore        int
-		evalAfter         int
+		name               string
+		evalBefore         int
+		evalAfter          int
 		materialSacrificed int
-		want              bool
+		want               bool
 	}{
 		{"no sacrifice", 100, 150, 0, false},
 		{"small sacrifice, big improvement", 100, 300, 100, true},

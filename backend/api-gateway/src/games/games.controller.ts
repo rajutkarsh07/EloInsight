@@ -6,8 +6,7 @@ import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameSyncClient } from './game-sync.client';
 import { firstValueFrom } from 'rxjs';
-import { IsString, IsOptional, IsNumber, IsIn, IsArray, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 
 // DTO for creating a game
 class CreateGameDto {

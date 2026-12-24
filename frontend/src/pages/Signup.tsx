@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { AlertCircle, ExternalLink } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { API_BASE_URL } from '../config';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1';
 
 const Signup = () => {
     const [error, setError] = useState('');
@@ -12,13 +12,13 @@ const Signup = () => {
     const handleLichessSignup = () => {
         setLichessLoading(true);
         setError('');
-        window.location.href = `${API_URL}/auth/lichess/login`;
+        window.location.href = `${API_BASE_URL}/auth/lichess/login`;
     };
 
     const handleGoogleSignup = () => {
         setGoogleLoading(true);
         setError('');
-        window.location.href = `${API_URL}/auth/google/login`;
+        window.location.href = `${API_BASE_URL}/auth/google/login`;
     };
 
     return (

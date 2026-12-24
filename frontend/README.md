@@ -4,11 +4,11 @@ Modern React + TypeScript frontend for the EloInsight chess analysis platform.
 
 ## 🛠️ Tech Stack
 
-- **React 18** - UI library with hooks
+- **React 19** - UI library with hooks
 - **TypeScript** - Type safety
 - **Vite** - Build tool and dev server
 - **TailwindCSS** - Utility-first CSS framework
-- **React Router v6** - Client-side routing
+- **React Router v7** - Client-side routing
 - **Recharts** - Data visualization (evaluation graphs)
 - **Lucide React** - Icon library
 - **react-chessboard** - Interactive chess board component

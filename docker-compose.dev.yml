@@ -9,9 +9,9 @@
 # - Debug-friendly configurations
 #
 # Usage:
-#   docker-compose -f docker-compose.dev.yml up -d
-#   docker-compose -f docker-compose.dev.yml logs -f api-gateway
-#   docker-compose -f docker-compose.dev.yml down
+#   docker compose -f docker-compose.dev.yml up -d
+#   docker compose -f docker-compose.dev.yml logs -f api-gateway
+#   docker compose -f docker-compose.dev.yml down
 #
 # ==============================================================================
 

@@ -139,7 +139,7 @@ export class LichessService {
     /**
      * Parse a Lichess game into our standard format
      */
-    private parseGame(game: LichessGame, username: string): ParsedGame | null {
+    private parseGame(game: LichessGame, _username: string): ParsedGame | null {
         try {
             const whitePlayer = game.players.white.user?.name || 'Anonymous';
             const blackPlayer = game.players.black.user?.name || 'Anonymous';

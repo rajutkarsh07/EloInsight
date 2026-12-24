@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, LayoutDashboard, Gamepad2, LogOut, X, Settings as SettingsIcon, BarChart3, Brain, Puzzle } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
+import { ErrorBoundary } from '../ErrorBoundary';
 
 const MainLayout = () => {
     const navigate = useNavigate();
-    const location = useLocation();
+    const { pathname } = useLocation();
     const { user, logout } = useAuth();
     const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -32,6 +33,7 @@ const MainLayout = () => {
                     <button
                         onClick={() => setSidebarOpen(true)}
                         className="p-2 hover:bg-accent rounded-md transition-colors"
+                        aria-label="Open navigation"
                     >
                         <Menu size={24} />
                     </button>
@@ -56,33 +58,31 @@ const MainLayout = () => {
                         <button
                             onClick={() => setSidebarOpen(false)}
                             className="lg:hidden p-2 hover:bg-accent rounded-md"
+                            aria-label="Close navigation"
                         >
                             <X size={20} />
                         </button>
                     </div>
 
-                    <nav className="flex-1 p-4 space-y-1">
-                        {menuItems.map((item) => {
-                            const isActive = location.pathname === item.path;
-                            return (
-                                <button
-                                    key={item.path}
-                                    onClick={() => {
-                                        navigate(item.path);
-                                        setSidebarOpen(false);
-                                    }}
-                                    className={cn(
-                                        "w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200",
-                                        isActive
-                                            ? "bg-primary text-primary-foreground shadow-md"
-                                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                                    )}
-                                >
-                                    {item.icon}
-                                    {item.text}
-                                </button>
-                            );
-                        })}
+                    <nav className="flex-1 p-4 space-y-1" aria-label="Main navigation">
+                        {menuItems.map((item) => (
+                            // NavLink renders a real <a> (new tab, copy link, screen readers) and
+                            // stays active on child routes, e.g. /analysis/:gameId.
+                            <NavLink
+                                key={item.path}
+                                to={item.path}
+                                onClick={() => setSidebarOpen(false)}
+                                className={({ isActive }) => cn(
+                                    "w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200",
+                                    isActive
+                                        ? "bg-primary text-primary-foreground shadow-md"
+                                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                                )}
+                            >
+                                {item.icon}
+                                {item.text}
+                            </NavLink>
+                        ))}
                     </nav>
 
                     <div className="p-4 border-t space-y-2">
@@ -134,7 +134,10 @@ const MainLayout = () => {
             {/* Main Content */}
             <main className="lg:pl-64 pt-16 lg:pt-0 min-h-screen transition-all duration-300">
                 <div className="container mx-auto p-4 lg:p-8 max-w-7xl animate-fade-in-up">
-                    <Outlet />
+                    {/* A crashing page keeps the sidebar usable; navigating away clears the error. */}
+                    <ErrorBoundary resetKey={pathname}>
+                        <Outlet />
+                    </ErrorBoundary>
                 </div>
             </main>
         </div>

@@ -1,9 +1,9 @@
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Client, ClientGrpc, Transport } from '@nestjs/microservices';
+import { ClientGrpc, Transport } from '@nestjs/microservices';
 import { Observable, firstValueFrom, timeout, catchError, throwError, ReplaySubject } from 'rxjs';
 import { join } from 'path';
-import { Metadata, credentials, status } from '@grpc/grpc-js';
+import { Metadata, status } from '@grpc/grpc-js';
 
 /**
  * Simple semaphore to limit concurrent operations
@@ -172,7 +172,7 @@ export interface BestMove {
     pv: string[];
 }
 
-export interface HealthCheckRequest { }
+export type HealthCheckRequest = Record<string, never>;
 
 export interface HealthCheckResponse {
     healthy: boolean;

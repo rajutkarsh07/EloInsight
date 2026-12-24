@@ -10,7 +10,7 @@ After pulling the latest changes, run these commands:
 
 ```bash
 # Pull latest changes
-git pull origin main
+git pull origin master
 
 # Update all dependencies
 cd backend/api-gateway && npm install && npx prisma generate && cd ../..
@@ -95,7 +95,7 @@ protoc --version  # Should be libprotoc 3.21+
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/EloInsight.git
+git clone https://github.com/rajutkarsh07/EloInsight.git
 cd EloInsight
 
 # Start PostgreSQL (if not running)
@@ -488,7 +488,7 @@ STOCKFISH_PATH="/opt/homebrew/bin/stockfish"
 
 | Component | Technology |
 |-----------|------------|
-| **Frontend** | React 18 + TypeScript + TailwindCSS + Vite |
+| **Frontend** | React 19 + TypeScript + TailwindCSS + Vite |
 | **API Gateway** | NestJS + Prisma ORM |
 | **Analysis Service** | Go + Stockfish + gRPC |
 | **Game Sync** | NestJS + Chess.com/Lichess APIs |
@@ -499,4 +499,4 @@ STOCKFISH_PATH="/opt/homebrew/bin/stockfish"
 
 ---
 
-**Need help?** Check the [GitHub Issues](https://github.com/yourusername/EloInsight/issues) or create a new one.
+**Need help?** Check the [GitHub Issues](https://github.com/rajutkarsh07/EloInsight/issues) or create a new one.

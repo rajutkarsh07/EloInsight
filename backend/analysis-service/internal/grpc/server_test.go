@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/eloinsight/analysis-service/internal/analyzer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/eloinsight/analysis-service/internal/analyzer"
 )
 
 func TestGameAnalysisErrorCodes(t *testing.T) {

@@ -6,6 +6,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { OAuthStateStore } from './oauth-state.store';
+import { ChessComPlayerClient } from '../chess-com/chess-com-player.client';
 
 @Module({
     imports: [
@@ -22,7 +23,7 @@ import { OAuthStateStore } from './oauth-state.store';
         }),
     ],
     controllers: [AuthController],
-    providers: [AuthService, JwtStrategy, OAuthStateStore],
+    providers: [AuthService, JwtStrategy, OAuthStateStore, ChessComPlayerClient],
     exports: [AuthService],
 })
 export class AuthModule { }

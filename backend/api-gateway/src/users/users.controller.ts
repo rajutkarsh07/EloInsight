@@ -62,7 +62,9 @@ export class UsersController {
         let wins = 0, losses = 0, draws = 0;
         let totalAccuracy = 0, accuracyCount = 0;
         let totalBlunders = 0, totalMistakes = 0, totalInaccuracies = 0;
-        let totalBrilliant = 0, totalBest = 0, totalGood = 0;
+        let totalBrilliant = 0, totalBest = 0;
+        // The schema has no separate "good" move count (goodMoves* feeds `best`).
+        const totalGood = 0;
         let totalPerformanceRating = 0, perfCount = 0;
         const openingMap = new Map<string, { wins: number; losses: number; draws: number; games: number }>();
         const timeControlMap = new Map<string, { wins: number; games: number }>();
@@ -266,17 +268,7 @@ export class UsersController {
     @ApiResponse({ status: 200, description: 'User profile retrieved successfully' })
     @ApiResponse({ status: 401, description: 'Unauthorized' })
     async getProfile(@Request() req) {
-        const user = await this.authService.getUserById(req.user.id);
-        if (!user) return null;
-        return {
-            id: user.id,
-            email: user.email,
-            username: user.username,
-            chessComUsername: user.chessComUsername,
-            lichessUsername: user.lichessUsername,
-            lichessVerified: user.lichessVerified,
-            chessComVerified: user.chessComVerified,
-        };
+        return this.authService.getPublicProfile(req.user.id);
     }
 
     @Patch('profile')
@@ -285,6 +277,9 @@ export class UsersController {
     @ApiOperation({ summary: 'Update user profile' })
     @ApiBody({ schema: { type: 'object', properties: { chessComUsername: { type: 'string' }, lichessUsername: { type: 'string' } } } })
     @ApiResponse({ status: 200, description: 'Profile updated successfully' })
+    @ApiResponse({ status: 400, description: 'Invalid, unknown or already claimed username' })
+    @ApiResponse({ status: 403, description: 'Chess.com username change limit reached' })
+    @ApiResponse({ status: 503, description: 'Chess.com could not be reached to verify the username' })
     async updateProfile(@Request() req, @Body() body: { chessComUsername?: string; lichessUsername?: string }) {
         return this.authService.updateProfile(req.user.id, body);
     }

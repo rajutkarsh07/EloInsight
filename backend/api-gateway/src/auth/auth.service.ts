@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
@@ -6,6 +6,20 @@ import * as crypto from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { UserRole, UserRoles } from './auth.types';
 import { OAuthStateStore } from './oauth-state.store';
+import { CHESS_COM_USERNAME, ChessComPlayerClient } from '../chess-com/chess-com-player.client';
+
+/** How many times a user may change their linked Chess.com username. */
+export const CHESS_COM_USERNAME_CHANGE_LIMIT = 2;
+
+/** What an OAuth login hands the frontend, via a one-time login code. */
+export interface OAuthLoginResult {
+    provider: 'lichess' | 'google';
+    username: string;
+    isNewUser: boolean;
+    accessToken: string;
+    refreshToken: string;
+    expiresIn: number;
+}
 
 export interface AuthUser {
     id: string;
@@ -23,6 +37,7 @@ export class AuthService {
         private configService: ConfigService,
         private prisma: PrismaService,
         @Optional() private oauthStates: OAuthStateStore = new OAuthStateStore(),
+        @Optional() private chessComPlayers: ChessComPlayerClient = new ChessComPlayerClient(),
     ) { }
 
     async refreshToken(refreshToken: string) {
@@ -169,7 +184,88 @@ export class AuthService {
             chessComVerified: !!chessComAccount?.accessToken,
             // Avatar URL
             avatarUrl,
+            chessComUsernameChangesRemaining: Math.max(
+                0,
+                CHESS_COM_USERNAME_CHANGE_LIMIT - (user.chessComUsernameChangesUsed ?? 0),
+            ),
         };
+    }
+
+    /** The fields of a user that are safe to return to that user. */
+    async getPublicProfile(id: string) {
+        const user = await this.getUserById(id);
+        if (!user) return null;
+        return {
+            id: user.id,
+            email: user.email,
+            username: user.username,
+            chessComUsername: user.chessComUsername,
+            lichessUsername: user.lichessUsername,
+            lichessVerified: user.lichessVerified,
+            chessComVerified: user.chessComVerified,
+            avatarUrl: user.avatarUrl,
+            chessComUsernameChangesRemaining: user.chessComUsernameChangesRemaining,
+        };
+    }
+
+    /**
+     * Link or change the user's Chess.com username. Each change to a different
+     * username that exists on Chess.com uses one of CHESS_COM_USERNAME_CHANGE_LIMIT
+     * changes. Re-entering the current name is a no-op; a name Chess.com does
+     * not know, or a failed lookup, is rejected without using a change.
+     */
+    private async changeChessComUsername(
+        userId: string,
+        rawUsername: string,
+        ensureAvailable: (username: string) => Promise<void>,
+    ) {
+        const username = rawUsername.trim();
+        if (!CHESS_COM_USERNAME.test(username)) {
+            throw new BadRequestException('Enter a valid Chess.com username (3-25 letters, numbers, _ or -).');
+        }
+
+        const [user, current] = await Promise.all([
+            this.prisma.user.findUnique({ where: { id: userId }, select: { chessComUsernameChangesUsed: true } }),
+            this.prisma.linkedAccount.findFirst({ where: { userId, platform: 'CHESS_COM' } }),
+        ]);
+        if (!user) {
+            throw new UnauthorizedException('User not found');
+        }
+        if (current?.platformUsername.toLowerCase() === username.toLowerCase()) {
+            return; // same username: nothing to do, no lookup, no change used
+        }
+        if (user.chessComUsernameChangesUsed >= CHESS_COM_USERNAME_CHANGE_LIMIT) {
+            throw new ForbiddenException('Username change limit reached');
+        }
+        await ensureAvailable(username);
+        if (!(await this.chessComPlayers.playerExists(username))) {
+            throw new BadRequestException('Username not found on Chess.com. This does not count toward your limit.');
+        }
+
+        try {
+            await this.prisma.$transaction(async (tx) => {
+                // Conditional increment: concurrent requests cannot both spend the last change.
+                const { count } = await tx.user.updateMany({
+                    where: { id: userId, chessComUsernameChangesUsed: { lt: CHESS_COM_USERNAME_CHANGE_LIMIT } },
+                    data: { chessComUsernameChangesUsed: { increment: 1 } },
+                });
+                if (count === 0) {
+                    throw new ForbiddenException('Username change limit reached');
+                }
+                await tx.linkedAccount.upsert({
+                    where: { userId_platform: { userId, platform: 'CHESS_COM' } },
+                    // A different account: forget the old one's id and sync
+                    // cursor so the new account's history is fetched in full.
+                    update: { platformUsername: username, platformUserId: null, lastSyncAt: null },
+                    create: { userId, platform: 'CHESS_COM', platformUsername: username },
+                });
+            });
+        } catch (error) {
+            if ((error as { code?: string })?.code === 'P2002') {
+                throw new BadRequestException('This Chess.com username is already claimed by another user.');
+            }
+            throw error;
+        }
     }
 
     async updateProfile(userId: string, data: { chessComUsername?: string; lichessUsername?: string }) {
@@ -195,26 +291,14 @@ export class AuthService {
             }
         };
 
-        // Update or create Chess.com linked account
+        // Update or create Chess.com linked account (limited, validated changes).
+        // Clearing it below does not refund a change, so unlink + relink
+        // cannot be used to get around the limit.
         if (data.chessComUsername !== undefined) {
-            if (data.chessComUsername) {
-                await checkUsernameAvailable('CHESS_COM', data.chessComUsername);
-                await this.prisma.linkedAccount.upsert({
-                    where: {
-                        userId_platform: {
-                            userId,
-                            platform: 'CHESS_COM',
-                        },
-                    },
-                    update: {
-                        platformUsername: data.chessComUsername,
-                    },
-                    create: {
-                        userId,
-                        platform: 'CHESS_COM',
-                        platformUsername: data.chessComUsername,
-                    },
-                });
+            if (data.chessComUsername.trim()) {
+                await this.changeChessComUsername(userId, data.chessComUsername, (username) =>
+                    checkUsernameAvailable('CHESS_COM', username),
+                );
             } else {
                 // If empty string, delete the linked account (but not if OAuth-verified)
                 const existing = await this.prisma.linkedAccount.findFirst({
@@ -273,8 +357,33 @@ export class AuthService {
             }
         }
 
-        // Return updated user with linked accounts
-        return this.getUserById(userId);
+        // Return the updated profile (never the raw user row: it has passwordHash)
+        return this.getPublicProfile(userId);
+    }
+
+    // ============ OAuth login codes ============
+
+    // After an OAuth login the gateway redirects the browser to the frontend.
+    // Tokens must never ride in that URL (history, logs, Referer), so the
+    // redirect carries only this opaque, single-use code, which the frontend
+    // trades for the tokens via POST /auth/exchange.
+    private static readonly LOGIN_CODE_TTL_SECONDS = 60;
+
+    async createLoginCode(result: OAuthLoginResult): Promise<string> {
+        const code = crypto.randomBytes(32).toString('base64url');
+        await this.oauthStates.put(`login-code:${code}`, result, AuthService.LOGIN_CODE_TTL_SECONDS);
+        return code;
+    }
+
+    /** Redeem a login code exactly once; throws if unknown, used or expired. */
+    async exchangeLoginCode(code: string): Promise<OAuthLoginResult> {
+        const result = typeof code === 'string' && code.length > 0 && code.length <= 128
+            ? await this.oauthStates.take<OAuthLoginResult>(`login-code:${code}`)
+            : null;
+        if (!result) {
+            throw new UnauthorizedException('Invalid or expired login code');
+        }
+        return result;
     }
 
     // ============ Lichess OAuth Methods ============

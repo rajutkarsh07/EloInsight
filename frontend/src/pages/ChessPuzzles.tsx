@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { Chessboard } from 'react-chessboard';
-import { Chess } from 'chess.js';
+import { Chess, type Square } from 'chess.js';
 import {
     Puzzle, Play, RotateCw, Flame, Trophy, Lightbulb, SkipForward,
     Upload, Filter, ChevronDown, ChevronUp, Timer, Target,
@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
+import { Dialog } from '../components/Dialog';
 import samplePuzzlesData, { type PuzzleData } from '../data/samplePuzzles';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -122,7 +123,7 @@ function saveImportedPuzzles(puzzles: PuzzleData[]): { saved: boolean; reason?: 
         }
         localStorage.setItem(PUZZLES_KEY, json);
         return { saved: true };
-    } catch (err) {
+    } catch {
         return { saved: false, reason: 'localStorage quota exceeded. Puzzles are loaded for this session only.' };
     }
 }
@@ -240,6 +241,11 @@ const ChessPuzzles = () => {
 
     // ─── Puzzle Loading ──────────────────────────────────────────────────
 
+    // loadPuzzle falls back to loadNextPuzzle when a puzzle's FEN is invalid.
+    // loadNextPuzzle depends on loadPuzzle, so reach it through a ref to always
+    // call the latest version (with current filters) instead of a stale closure.
+    const loadNextPuzzleRef = useRef<() => void>(() => { });
+
     const loadPuzzle = useCallback((puzzle: PuzzleData) => {
         try {
             const newGame = new Chess(puzzle.fen);
@@ -260,9 +266,9 @@ const ChessPuzzles = () => {
             setPuzzleState('playing');
         } catch {
             console.error('Failed to load puzzle:', puzzle.id);
-            loadNextPuzzle();
+            loadNextPuzzleRef.current();
         }
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    }, []);
 
     const loadNextPuzzle = useCallback(() => {
         if (filteredPuzzles.length === 0) {
@@ -276,11 +282,15 @@ const ChessPuzzles = () => {
         loadPuzzle(puzzle);
     }, [filteredPuzzles, solvedPuzzleIds, loadPuzzle]);
 
+    useEffect(() => {
+        loadNextPuzzleRef.current = loadNextPuzzle;
+    }, [loadNextPuzzle]);
+
     // ─── Move Handling ───────────────────────────────────────────────────
 
     const playOpponentMoves = useCallback(
         (currentGame: Chess, startIndex: number, puzzle: PuzzleData) => {
-            let idx = startIndex;
+            const idx = startIndex;
 
             if (idx >= puzzle.moves.length) {
                 setPuzzleState('success');
@@ -443,7 +453,7 @@ const ChessPuzzles = () => {
                 }
 
                 const testGame = new Chess(game.fen());
-                const selectedPiece = testGame.get(selectedSquare as any);
+                const selectedPiece = testGame.get(selectedSquare as Square);
                 if (!selectedPiece) {
                     setSelectedSquare(null);
                     return;
@@ -1276,6 +1286,7 @@ const ImportModal = ({
 }) => {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [dragOver, setDragOver] = useState(false);
+    const titleId = useId();
 
     const handleDrop = useCallback(
         (e: React.DragEvent) => {
@@ -1298,85 +1309,96 @@ const ImportModal = ({
     );
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-            <div className="relative bg-card rounded-2xl border border-zinc-700/50 shadow-2xl max-w-lg w-full p-6 space-y-4 animate-fade-in-up">
-                <div className="flex items-center justify-between">
-                    <h2 className="text-lg font-bold">Import Lichess Puzzles</h2>
-                    <button
-                        onClick={onClose}
-                        className="p-1.5 hover:bg-zinc-800 rounded-lg transition-colors"
-                    >
-                        <X className="w-5 h-5" />
-                    </button>
-                </div>
-
-                {currentCount > 0 && (
-                    <p className="text-sm text-muted-foreground">
-                        {currentCount.toLocaleString()} imported puzzles currently loaded.
-                    </p>
-                )}
-
-                <div className="space-y-3 text-sm text-muted-foreground">
-                    <p>
-                        Download the Lichess puzzle database CSV from{' '}
-                        <a
-                            href="https://database.lichess.org/#puzzles"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-400 hover:text-blue-300 underline"
-                        >
-                            database.lichess.org
-                        </a>
-                        , then import the <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv</code> file here.
-                    </p>
-                    <p className="text-xs">
-                        The full database (~1 GB, ~4M puzzles) is supported — the first 50,000 puzzles will
-                        be streamed and loaded. If you downloaded a <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv.zst</code> or{' '}
-                        <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv.bz2</code> file,
-                        decompress it first to get the <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv</code>.
-                    </p>
-                </div>
-
-                {progress ? (
-                    <div className="py-8 text-center">
-                        <RotateCw className="w-8 h-8 text-primary animate-spin mx-auto mb-3" />
-                        <p className="text-sm text-muted-foreground">{progress}</p>
-                    </div>
-                ) : (
-                    <div
-                        onDragOver={(e) => {
-                            e.preventDefault();
-                            setDragOver(true);
-                        }}
-                        onDragLeave={() => setDragOver(false)}
-                        onDrop={handleDrop}
-                        className={cn(
-                            'border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer',
-                            dragOver
-                                ? 'border-primary bg-primary/5'
-                                : 'border-zinc-700 hover:border-zinc-600',
-                        )}
-                        onClick={() => fileInputRef.current?.click()}
-                    >
-                        <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
-                        <p className="text-sm font-medium mb-1">
-                            Drop CSV file here or click to browse
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                            Accepts .csv files from Lichess puzzle database
-                        </p>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept=".csv"
-                            onChange={handleFileSelect}
-                            className="hidden"
-                        />
-                    </div>
-                )}
+        <Dialog
+            onClose={onClose}
+            labelledBy={titleId}
+            className="bg-card rounded-2xl border border-zinc-700/50 shadow-2xl max-w-lg w-full p-6 space-y-4 animate-fade-in-up"
+        >
+            <div className="flex items-center justify-between">
+                <h2 id={titleId} className="text-lg font-bold">Import Lichess Puzzles</h2>
+                <button
+                    onClick={onClose}
+                    className="p-1.5 hover:bg-zinc-800 rounded-lg transition-colors"
+                    aria-label="Close"
+                >
+                    <X className="w-5 h-5" />
+                </button>
             </div>
-        </div>
+
+            {currentCount > 0 && (
+                <p className="text-sm text-muted-foreground">
+                    {currentCount.toLocaleString()} imported puzzles currently loaded.
+                </p>
+            )}
+
+            <div className="space-y-3 text-sm text-muted-foreground">
+                <p>
+                    Download the Lichess puzzle database CSV from{' '}
+                    <a
+                        href="https://database.lichess.org/#puzzles"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-400 hover:text-blue-300 underline"
+                    >
+                        database.lichess.org
+                    </a>
+                    , then import the <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv</code> file here.
+                </p>
+                <p className="text-xs">
+                    The full database (~1 GB, ~4M puzzles) is supported — the first 50,000 puzzles will
+                    be streamed and loaded. If you downloaded a <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv.zst</code> or{' '}
+                    <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv.bz2</code> file,
+                    decompress it first to get the <code className="text-xs bg-zinc-800 px-1 py-0.5 rounded">.csv</code>.
+                </p>
+            </div>
+
+            {progress ? (
+                <div className="py-8 text-center">
+                    <RotateCw className="w-8 h-8 text-primary animate-spin mx-auto mb-3" />
+                    <p className="text-sm text-muted-foreground">{progress}</p>
+                </div>
+            ) : (
+                <div
+                    onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOver(true);
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={handleDrop}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Choose a puzzle CSV file"
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            fileInputRef.current?.click();
+                        }
+                    }}
+                    className={cn(
+                        'border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer',
+                        dragOver
+                            ? 'border-primary bg-primary/5'
+                            : 'border-zinc-700 hover:border-zinc-600',
+                    )}
+                    onClick={() => fileInputRef.current?.click()}
+                >
+                    <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
+                    <p className="text-sm font-medium mb-1">
+                        Drop CSV file here or click to browse
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                        Accepts .csv files from Lichess puzzle database
+                    </p>
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".csv"
+                        onChange={handleFileSelect}
+                        className="hidden"
+                    />
+                </div>
+            )}
+        </Dialog>
     );
 };
 

@@ -7,6 +7,7 @@ import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
 import { useGames } from '../contexts/GamesContext';
 import PgnImportModal from '../components/PgnImportModal';
+import { API_BASE_URL } from '../config';
 
 interface Game {
     id: string;
@@ -159,7 +160,7 @@ const GamesList = () => {
         if (user?.chessComUsername) usernames.push(user.chessComUsername.toLowerCase());
         if (user?.lichessUsername) usernames.push(user.lichessUsername.toLowerCase());
         return usernames;
-    }, [user?.username, user?.chessComUsername, user?.lichessUsername]);
+    }, [user]);
 
     // Format time control to standard chess notation (e.g., "3+2", "10+0")
     // Chess.com uses seconds (180+2), Lichess already uses minutes (3+2)
@@ -382,10 +383,10 @@ const GamesList = () => {
             }
 
             // Step 2: Trigger analysis as "fire and forget" - don't await
-            // Use fetch directly to avoid axios cancelation on component unmount
+            // Use fetch directly: a full analysis can outlast apiClient's 30s timeout
             const externalIdForCallback = game.id; // Use current id for cache lookup
 
-            fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:14000/api/v1'}/analysis/game/${gameId}`, {
+            fetch(`${API_BASE_URL}/analysis/game/${gameId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -400,7 +401,7 @@ const GamesList = () => {
                 if (response.ok) {
                     console.log(`Analysis completed for game ${gameId}`);
                     // Update game status when done (store dbId, don't overwrite external id)
-                    updateGame(externalIdForCallback, { analysisStatus: 'completed', dbId: gameId } as any);
+                    updateGame(externalIdForCallback, { analysisStatus: 'completed', dbId: gameId });
                     toast.success('✅ Analysis complete!', {
                         description: `${game.whitePlayer} vs ${game.blackPlayer}`,
                         duration: 14000,
@@ -423,7 +424,7 @@ const GamesList = () => {
             });
 
             // Update game in context cache to show processing (don't overwrite ID!)
-            updateGame(game.id, { analysisStatus: 'processing', dbId: gameId } as any);
+            updateGame(game.id, { analysisStatus: 'processing', dbId: gameId });
 
             // Show toast that analysis started
             toast.info('🔄 Analysis started', {

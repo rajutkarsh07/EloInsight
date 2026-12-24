@@ -222,7 +222,7 @@ EloInsight/
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/yourusername/EloInsight.git
+git clone https://github.com/rajutkarsh07/EloInsight.git
 cd EloInsight
 
 # 2. Start all services
@@ -244,6 +244,6 @@ make dev
 
 ---
 
-**Repository**: https://github.com/yourusername/EloInsight  
+**Repository**: https://github.com/rajutkarsh07/EloInsight  
 **License**: MIT  
 **Status**: In Development (MVP Phase)

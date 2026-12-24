@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/eloinsight/analysis-service/internal/engine"
 	"github.com/notnil/chess"
+
+	"github.com/eloinsight/analysis-service/internal/engine"
 )
 
 func cp(v int) engine.Evaluation { return engine.Evaluation{Centipawns: v, Depth: 20} }
@@ -245,8 +246,8 @@ func TestParsePGNHonoursFENTag(t *testing.T) {
 
 func TestParsePGNRejectsInvalid(t *testing.T) {
 	for _, pgn := range []string{
-		"[Event \"x\"]\n\n1. e4 e5 2. Ke3 Qh4 3. Kxh4 *", // illegal move
-		strings.Repeat("Nf3 Nf6 Ng1 Ng8 ", MaxGamePlies/4+1),  // too long
+		"[Event \"x\"]\n\n1. e4 e5 2. Ke3 Qh4 3. Kxh4 *",     // illegal move
+		strings.Repeat("Nf3 Nf6 Ng1 Ng8 ", MaxGamePlies/4+1), // too long
 	} {
 		if _, err := ParsePGN(pgn); !errors.Is(err, ErrInvalidPGN) {
 			t.Errorf("expected ErrInvalidPGN, got %v", err)

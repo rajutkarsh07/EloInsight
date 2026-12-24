@@ -7,22 +7,23 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/eloinsight/analysis-service/internal/engine"
 	"go.uber.org/zap"
+
+	"github.com/eloinsight/analysis-service/internal/engine"
 )
 
 // Pool manages a pool of Stockfish engines
 type Pool struct {
-	engines    chan *engine.Engine
-	config     engine.Config
-	logger     *zap.Logger
-	size       int
-	created    int32
-	available  int32
-	inUse      int32
-	mu         sync.Mutex
-	closed     bool
-	startTime  time.Time
+	engines   chan *engine.Engine
+	config    engine.Config
+	logger    *zap.Logger
+	size      int
+	created   int32
+	available int32
+	inUse     int32
+	mu        sync.Mutex
+	closed    bool
+	startTime time.Time
 }
 
 // NewPool creates a new engine pool
@@ -122,11 +123,11 @@ func (p *Pool) replaceEngine() {
 
 // Stats returns pool statistics
 type Stats struct {
-	Size            int
-	Available       int
-	InUse           int
+	Size             int
+	Available        int
+	InUse            int
 	StockfishVersion string
-	Uptime          time.Duration
+	Uptime           time.Duration
 }
 
 // GetStats returns current pool statistics
@@ -142,11 +143,11 @@ func (p *Pool) GetStats() Stats {
 	}
 
 	return Stats{
-		Size:            p.size,
-		Available:       int(atomic.LoadInt32(&p.available)),
-		InUse:           int(atomic.LoadInt32(&p.inUse)),
+		Size:             p.size,
+		Available:        int(atomic.LoadInt32(&p.available)),
+		InUse:            int(atomic.LoadInt32(&p.inUse)),
 		StockfishVersion: version,
-		Uptime:          time.Since(p.startTime),
+		Uptime:           time.Since(p.startTime),
 	}
 }
 

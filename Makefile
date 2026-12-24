@@ -14,6 +14,11 @@
 
 .PHONY: help dev prod down logs clean db-migrate db-seed build test
 
+# Docker Compose v2 ships as the `docker compose` plugin; fall back to the
+# legacy standalone `docker-compose` (v1) binary if that is all there is.
+# Override explicitly with: make dev COMPOSE="docker-compose"
+COMPOSE ?= $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
+
 # Default target
 help:
 	@echo ""
@@ -53,7 +58,7 @@ help:
 # Start development environment with hot reload
 dev:
 	@echo "🚀 Starting development environment..."
-	docker-compose -f docker-compose.dev.yml up -d
+	$(COMPOSE) -f docker-compose.dev.yml up -d
 	@echo ""
 	@echo "✅ Development environment started!"
 	@echo ""
@@ -69,7 +74,7 @@ dev:
 # Start only infrastructure (for local service development)
 dev-infra:
 	@echo "🔧 Starting infrastructure services..."
-	docker-compose -f docker-compose.dev.yml up -d postgres redis
+	$(COMPOSE) -f docker-compose.dev.yml up -d postgres redis
 	@echo ""
 	@echo "✅ Infrastructure started!"
 	@echo "  PostgreSQL:    localhost:5432 (user: eloinsight, pass: eloinsight_dev)"
@@ -79,15 +84,15 @@ dev-infra:
 # Start production stack
 prod:
 	@echo "🚀 Starting production environment..."
-	docker-compose up -d --build
+	$(COMPOSE) up -d --build
 	@echo ""
 	@echo "✅ Production environment started!"
 
 # Stop all containers
 down:
 	@echo "🛑 Stopping all containers..."
-	docker-compose down
-	docker-compose -f docker-compose.dev.yml down
+	$(COMPOSE) down
+	$(COMPOSE) -f docker-compose.dev.yml down
 	@echo "✅ All containers stopped"
 
 # Restart all containers
@@ -98,19 +103,19 @@ restart: down dev
 # ==============================================================================
 
 logs:
-	docker-compose -f docker-compose.dev.yml logs -f
+	$(COMPOSE) -f docker-compose.dev.yml logs -f
 
 logs-api:
-	docker-compose -f docker-compose.dev.yml logs -f api-gateway
+	$(COMPOSE) -f docker-compose.dev.yml logs -f api-gateway
 
 logs-sync:
-	docker-compose -f docker-compose.dev.yml logs -f game-sync
+	$(COMPOSE) -f docker-compose.dev.yml logs -f game-sync
 
 logs-analysis:
-	docker-compose -f docker-compose.dev.yml logs -f analysis-service
+	$(COMPOSE) -f docker-compose.dev.yml logs -f analysis-service
 
 logs-frontend:
-	docker-compose -f docker-compose.dev.yml logs -f frontend
+	$(COMPOSE) -f docker-compose.dev.yml logs -f frontend
 
 # ==============================================================================
 # Database
@@ -138,7 +143,7 @@ db-studio:
 
 build:
 	@echo "🏗️ Building all Docker images..."
-	docker-compose build --no-cache
+	$(COMPOSE) build --no-cache
 
 test:
 	@echo "🧪 Running tests..."
@@ -158,8 +163,8 @@ test:
 # Clean up everything
 clean:
 	@echo "🧹 Cleaning up..."
-	docker-compose down -v --remove-orphans
-	docker-compose -f docker-compose.dev.yml down -v --remove-orphans
+	$(COMPOSE) down -v --remove-orphans
+	$(COMPOSE) -f docker-compose.dev.yml down -v --remove-orphans
 	docker system prune -f
 	@echo "✅ Cleanup complete"
 
@@ -179,7 +184,7 @@ setup:
 	cd backend/analysis-service && go mod download
 	@echo ""
 	@echo "2️⃣ Starting infrastructure..."
-	docker-compose -f docker-compose.dev.yml up -d postgres redis
+	$(COMPOSE) -f docker-compose.dev.yml up -d postgres redis
 	@echo ""
 	@echo "3️⃣ Running migrations..."
 	sleep 5
@@ -194,4 +199,4 @@ setup:
 status:
 	@echo "📊 Container Status:"
 	@echo ""
-	docker-compose -f docker-compose.dev.yml ps
+	$(COMPOSE) -f docker-compose.dev.yml ps

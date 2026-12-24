@@ -67,7 +67,7 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm test -- --passWithNoTests
+        run: npm test
 
   # ==========================================================================
   # API Gateway
@@ -100,7 +100,7 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm test -- --passWithNoTests
+        run: npm test
 
   # ==========================================================================
   # Game Sync Service
@@ -133,7 +133,7 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm test -- --passWithNoTests
+        run: npm test
 
   # ==========================================================================
   # Analysis Service (Go)
@@ -188,6 +188,9 @@ jobs:
     defaults:
       run:
         working-directory: backend/database
+    env:
+      # prisma validate resolves env("DATABASE_URL") but never connects.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
     steps:
       - name: Checkout

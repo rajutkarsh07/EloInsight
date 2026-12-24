@@ -8,6 +8,8 @@ export interface User {
     // OAuth verified status
     lichessVerified?: boolean;
     chessComVerified?: boolean;
+    // Chess.com username changes left (0 = locked)
+    chessComUsernameChangesRemaining?: number;
     // Avatar URL from Lichess/Google
     avatarUrl?: string;
     createdAt: string;
@@ -16,7 +18,8 @@ export interface User {
 // Game Types
 export interface Game {
     id: string;
-    platform: 'chess.com' | 'lichess';
+    // 'imported' / 'manual' are games added from PGN rather than synced
+    platform: 'chess.com' | 'lichess' | 'imported' | 'manual';
     externalId: string;
     whitePlayer: string;
     blackPlayer: string;

@@ -66,7 +66,7 @@ export class SyncService {
                     await this.syncAccount({
                         id: account.id,
                         userId: account.userId,
-                        platform: account.platform as Platform,
+                        platform: this.mapDbEnumToPlatform(account.platform),
                         platformUsername: account.platformUsername,
                         lastSyncAt: account.lastSyncAt || undefined,
                         syncEnabled: account.syncEnabled,
@@ -200,9 +200,11 @@ export class SyncService {
         userId: string,
         game: ParsedGame,
     ): Promise<boolean> {
-        // Check if game already exists
+        // Check if this user already has the game (matches the DB unique key
+        // userId + platform + externalId: two users can share the same game)
         const existing = await this.prisma.game.findFirst({
             where: {
+                userId,
                 platform: this.mapPlatformToDbEnum(game.platform),
                 externalId: game.externalId,
             },
@@ -299,7 +301,7 @@ export class SyncService {
         return {
             id: account.id,
             userId: account.userId,
-            platform: account.platform as Platform,
+            platform: this.mapDbEnumToPlatform(account.platform),
             platformUsername: account.platformUsername,
             lastSyncAt: account.lastSyncAt || undefined,
             syncEnabled: account.syncEnabled,
@@ -324,7 +326,7 @@ export class SyncService {
             const result = await this.syncAccount({
                 id: account.id,
                 userId: account.userId,
-                platform: account.platform as Platform,
+                platform: this.mapDbEnumToPlatform(account.platform),
                 platformUsername: account.platformUsername,
                 lastSyncAt: account.lastSyncAt || undefined,
                 syncEnabled: account.syncEnabled,
@@ -368,6 +370,21 @@ export class SyncService {
     }
 
     // Helper methods to map between local enums and Prisma enums
+    /**
+     * Prisma Client returns enum *names* ('CHESS_COM'), not the @map'd database
+     * values ('chess.com') that the local Platform enum uses, so a plain cast
+     * never matches Platform.CHESS_COM / Platform.LICHESS.
+     */
+    private mapDbEnumToPlatform(platform: 'CHESS_COM' | 'LICHESS' | 'GOOGLE' | 'MANUAL'): Platform {
+        const map: Record<string, Platform> = {
+            CHESS_COM: Platform.CHESS_COM,
+            LICHESS: Platform.LICHESS,
+            GOOGLE: Platform.GOOGLE,
+            MANUAL: Platform.MANUAL,
+        };
+        return map[platform] ?? (platform as unknown as Platform);
+    }
+
     private mapPlatformToDbEnum(platform: Platform): 'CHESS_COM' | 'LICHESS' | 'GOOGLE' | 'MANUAL' {
         const map: Record<Platform, 'CHESS_COM' | 'LICHESS' | 'GOOGLE' | 'MANUAL'> = {
             [Platform.CHESS_COM]: 'CHESS_COM',

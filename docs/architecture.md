@@ -2,289 +2,186 @@
 
 ## Table of Contents
 - [Introduction](#introduction)
-- [Architectural Principles](#architectural-principles)
 - [System Architecture](#system-architecture)
-- [Service Architecture](#service-architecture)
+- [Services](#services)
 - [Data Flow](#data-flow)
+- [Cross-Cutting Concerns](#cross-cutting-concerns)
 - [Scalability Considerations](#scalability-considerations)
 
 ## Introduction
 
-EloInsight is built on a **microservices architecture** to ensure scalability, maintainability, and independent deployment of services. This document provides a comprehensive overview of the system's architecture.
+EloInsight is a small set of services behind a single API gateway: two
+React single-page apps, two NestJS services, one Go analysis service, and
+PostgreSQL + Redis. This document describes what is in the repository today.
 
-## Architectural Principles
+| Component | Tech | Port (host) | Source |
+|---|---|---|---|
+| Frontend | React 19, Vite 7, TailwindCSS, React Router 7 | `13000` | `frontend/` |
+| Admin panel | React 19, Vite 7, TailwindCSS | `13001` | `admin/` |
+| API Gateway | NestJS (TypeScript), Prisma | `14000` (prefix `/api/v1`) | `backend/api-gateway/` |
+| Game Sync Service | NestJS (TypeScript), Prisma, `@nestjs/schedule` | `14002` | `backend/game-sync-service/` |
+| Analysis Service | Go, gRPC, Stockfish | `50051` (gRPC) | `backend/analysis-service/` |
+| Database | PostgreSQL 16, schema managed with Prisma | `5432` (`15432` in the dev stack) | `backend/database/` |
+| Cache / queues | Redis 7 (BullMQ) | `6379` (`16379` in the dev stack) | n/a |
 
-### 1. **Separation of Concerns**
-Each service has a single, well-defined responsibility:
-- **API Gateway**: Request routing and authentication
-- **User Service**: User management and authentication
-- **Game Sync Service**: Fetching games from external platforms
-- **Analysis Engine**: Chess position analysis using Stockfish
-- **Metadata Service**: Game statistics and metadata extraction
-
-### 2. **Technology Diversity**
-We use the best tool for each job:
-- **NestJS**: For API Gateway and User Service (TypeScript, excellent for REST APIs)
-- **Go**: For high-performance services (Game Sync, Analysis Engine)
-- **Python**: For data processing and ML capabilities (Metadata Service)
-
-### 3. **Asynchronous Processing**
-Heavy operations (game analysis) are processed asynchronously using message queues to ensure responsive user experience.
-
-### 4. **Data Ownership**
-Each service owns its data and exposes it through well-defined APIs. No direct database access between services.
-
-### 5. **Fault Tolerance**
-Services are designed to fail gracefully and recover automatically.
+There is no separate user service, metadata service, message broker
+(RabbitMQ) or WebSocket server. Authentication and users live in the API
+gateway, background analysis runs on a BullMQ queue stored in Redis, and live
+progress is streamed to the browser with Server-Sent Events (SSE).
 
 ## System Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Client Layer                             │
-│                                                                   │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │              React Frontend (TypeScript)                  │  │
-│  │  - Material UI Components                                 │  │
-│  │  - Redux Toolkit (State Management)                       │  │
-│  │  - React Query (Data Fetching)                            │  │
-│  └──────────────────────────────────────────────────────────┘  │
-└───────────────────────────┬─────────────────────────────────────┘
-                            │ HTTPS/REST
-                            │ WebSocket (Real-time updates)
-                            ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      API Gateway Layer                           │
-│                                                                   │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │              API Gateway (NestJS)                         │  │
-│  │  - Request Routing                                        │  │
-│  │  - Authentication & Authorization (JWT)                   │  │
-│  │  - Rate Limiting                                          │  │
-│  │  - Request Validation                                     │  │
-│  │  - Response Transformation                                │  │
-│  └──────────────────────────────────────────────────────────┘  │
-└───────────────────────────┬─────────────────────────────────────┘
-                            │ gRPC
-                            ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      Service Layer                               │
-│                                                                   │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
-│  │ User Service │  │  Game Sync   │  │   Analysis   │          │
-│  │   (NestJS)   │  │  Service(Go) │  │  Engine (Go) │          │
-│  │              │  │              │  │              │          │
-│  │ - Auth       │  │ - Chess.com  │  │ - Stockfish  │          │
-│  │ - Profiles   │  │ - Lichess    │  │ - Position   │          │
-│  │ - Settings   │  │ - PGN Parse  │  │   Analysis   │          │
-│  └──────────────┘  └──────────────┘  └──────────────┘          │
-│                                                                   │
-│  ┌──────────────┐                                                │
-│  │  Metadata    │                                                │
-│  │Service (Py)  │                                                │
-│  │              │                                                │
-│  │ - Statistics │                                                │
-│  │ - Patterns   │                                                │
-│  │ - Insights   │                                                │
-│  └──────────────┘                                                │
-└───────────────────────────┬─────────────────────────────────────┘
-                            │
-                            ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      Data Layer                                  │
-│                                                                   │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
-│  │  PostgreSQL  │  │    Redis     │  │  RabbitMQ    │          │
-│  │              │  │              │  │              │          │
-│  │ - Users      │  │ - Sessions   │  │ - Analysis   │          │
-│  │ - Games      │  │ - Cache      │  │   Queue      │          │
-│  │ - Analysis   │  │ - Rate Limit │  │ - Sync Queue │          │
-│  └──────────────┘  └──────────────┘  └──────────────┘          │
-└─────────────────────────────────────────────────────────────────┘
+          ┌───────────────────────┐        ┌───────────────────────┐
+          │  Frontend (React 19)  │        │  Admin panel (React)  │
+          │  :13000               │        │  :13001               │
+          └───────────┬───────────┘        └───────────┬───────────┘
+                      │     REST + SSE (JSON, JWT)      │
+                      └────────────────┬────────────────┘
+                                       ▼
+                    ┌─────────────────────────────────────┐
+                    │        API Gateway (NestJS)         │
+                    │        :14000  /api/v1              │
+                    │  auth (JWT, Lichess/Google OAuth)   │
+                    │  users · games · analysis queue +   │
+                    │  worker · AI coach · admin          │
+                    └──────┬──────────────────┬───────────┘
+        HTTP + internal    │                  │ gRPC
+        API key            ▼                  ▼
+          ┌─────────────────────────┐  ┌─────────────────────────┐
+          │  Game Sync (NestJS)     │  │  Analysis Service (Go)  │
+          │  :14002                 │  │  :50051                 │
+          │  cron + on-demand sync  │  │  Stockfish engine pool  │
+          └───────┬─────────────────┘  └─────────────────────────┘
+                  │  Chess.com / Lichess APIs
+                  ▼
+          ┌─────────────────────────┐  ┌─────────────────────────┐
+          │  PostgreSQL             │  │  Redis                  │
+          │  users, linked accounts,│  │  BullMQ analysis queue, │
+          │  games, analyses, jobs  │  │  OAuth state, one-time  │
+          │  (gateway + game sync)  │  │  login codes, coach     │
+          └─────────────────────────┘  │  cache and locks        │
+                                       └─────────────────────────┘
 ```
 
-## Service Architecture
+External services: `api.chess.com` (public API), `lichess.org` (OAuth and
+game export), Google OAuth, and an optional LLM provider for the AI coach.
 
-### API Gateway (NestJS)
-**Port**: 14000  
-**Responsibilities**:
-- Route incoming requests to appropriate services
-- JWT authentication and authorization
-- Request validation and sanitization
-- Rate limiting and throttling
-- Response caching
-- WebSocket gateway for real-time updates
+## Services
 
-**Key Technologies**:
-- NestJS framework
-- Passport.js for authentication
-- class-validator for validation
-- @nestjs/throttler for rate limiting
+### Frontend (`frontend/`)
+- React 19 + TypeScript, built with Vite, styled with TailwindCSS.
+- Routing with React Router 7 (`src/routes/index.tsx`, `useRoutes`).
+- State in React Context (`AuthContext`, `GamesContext`); there is no Redux.
+- All API calls go through one axios client (`src/services/apiClient.ts`).
+  It attaches the JWT, refreshes it once on a 401 (shared by concurrent
+  requests) and retries the request a single time. The API base URL comes
+  from `VITE_API_URL` (`src/config.ts`).
+- Chess UI with `react-chessboard` + `chess.js`, charts with Recharts.
+- An `ErrorBoundary` wraps the app and each routed page.
+- Tests: Vitest + React Testing Library (jsdom).
 
-### User Service (NestJS)
-**Port**: 4001  
-**Responsibilities**:
-- User registration and authentication
-- Profile management
-- Account linking (Chess.com, Lichess)
-- User preferences and settings
-- OAuth token management
+### Admin panel (`admin/`)
+A separate React/Vite app for administrators (dashboard, users, games). It
+uses the gateway's `/admin/*` routes, which require a JWT with the `ADMIN`
+role.
 
-**Database Tables**:
-- `users`
-- `user_profiles`
-- `linked_accounts`
-- `user_settings`
+### API Gateway (`backend/api-gateway/`)
+The only backend the browser talks to.
 
-### Game Sync Service (Go)
-**Port**: 5000  
-**Responsibilities**:
-- Fetch games from Chess.com API
-- Fetch games from Lichess API
-- Parse PGN format
-- Store games in database
-- Handle incremental sync
-- Manage API rate limits
+| Module | Responsibility |
+|---|---|
+| `auth` | JWT access and refresh tokens; Lichess (PKCE) and Google OAuth. OAuth `state` and one-time login codes are stored in Redis (`OAuthStateStore`). After OAuth the browser receives only a single-use code, which the SPA exchanges for tokens with `POST /auth/exchange`. Roles (`USER`, `ADMIN`) enforced by guards. |
+| `users` | `GET /users/me`, `PATCH /users/profile` (Chess.com username changes are validated against Chess.com and limited to 2), dashboard and statistics. |
+| `games` | Game lists (stored games, live Chess.com/Lichess games, imported PGN), PGN import, and `POST /games/sync`, which asks Game Sync to sync every linked account of the user. |
+| `analysis` | Position and game analysis over gRPC. Game analyses are BullMQ jobs processed by an in-process worker (`analysis-queue.service.ts`): deduplicated per game, retried on transient failures, mirrored in `analysis_jobs` rows and persisted to PostgreSQL. SSE endpoints stream progress. |
+| `coach` | AI move explanations grounded in engine facts, with caching, dedup locks, usage limits and a circuit breaker. |
+| `admin` | Admin-only management and statistics endpoints. |
 
-**Key Features**:
-- Concurrent API requests
-- Efficient PGN parsing
-- Deduplication logic
-- Error handling and retry mechanisms
+Gateway-wide: `@nestjs/throttler` rate limiting, request validation, and
+Swagger docs.
 
-### Analysis Engine (Go)
-**Port**: 5001  
-**Responsibilities**:
-- Interface with Stockfish engine
-- Analyze chess positions
-- Calculate metrics (accuracy, ACPL, blunders)
-- Generate move evaluations
-- Process analysis queue
+### Game Sync Service (`backend/game-sync-service/`)
+- Fetches games for every linked, sync-enabled account from the Chess.com
+  public API and the Lichess API, with per-platform rate limiting and retries.
+- Runs on a cron schedule (`SYNC_CRON`, default every 6 hours) and on demand.
+- Its HTTP API (`/sync/user/:id`, `/sync/account/:id`, `/sync/status/:id`,
+  `/sync/scheduled`) is internal. Every route requires the shared
+  `INTERNAL_API_KEY` in the `x-internal-api-key` header and is refused when
+  the key is not configured. `/health` is public.
+- Writes games and sync jobs to PostgreSQL via Prisma, de-duplicating games
+  by platform and external id.
 
-**Key Features**:
-- Stockfish process pool management
-- UCI protocol implementation
-- Parallel position analysis
-- Result caching
+### Analysis Service (`backend/analysis-service/`)
+- Go gRPC server defined in `proto/analysis.proto`: `AnalyzePosition`,
+  `AnalyzePositionStream`, `AnalyzeGame`, `AnalyzeGameStream`,
+  `GetBestMoves`, `HealthCheck`.
+- Keeps a pool of Stockfish processes and a position-evaluation cache, and
+  computes accuracy, ACPL, move classifications (brilliant to blunder),
+  opening-book moves and performance ratings.
+- Stateless: it never touches the database; the gateway stores results.
 
-### Metadata Service (Python)
-**Port**: 6000  
-**Responsibilities**:
-- Extract game metadata
-- Calculate statistics
-- Identify tactical patterns
-- Generate insights
-- Performance rating calculation
-
-**Key Features**:
-- NumPy/Pandas for data processing
-- Pattern recognition algorithms
-- Statistical analysis
-- Opening classification
+### Database (`backend/database/`)
+The canonical Prisma schema (`prisma/schema.prisma`) and its SQL migrations.
+Each NestJS service keeps a byte-identical copy of the schema for its own
+`prisma generate`. `node scripts/sync-shared-files.mjs` refreshes the copies
+(and the gRPC proto copy), and CI fails if any of them drift. See
+[database-design.md](database-design.md).
 
 ## Data Flow
 
-### 1. User Registration Flow
+### Sign in with Lichess or Google
 ```
-User → API Gateway → User Service → PostgreSQL
-                                  ↓
-                              JWT Token
-                                  ↓
-                            Redis (Session)
+SPA ──GET /auth/{lichess|google}/login──► Gateway ──302──► provider
+provider ──callback?code&state──► Gateway
+    validate the single-use state, exchange the code, find or create the user,
+    store the tokens under a one-time login code (60 s TTL)
+Gateway ──302 /auth/callback?code=…──► SPA ──POST /auth/exchange──► tokens
+```
+Tokens never appear in a URL.
+
+### Game sync
+```
+SPA ──POST /games/sync──► Gateway ──POST /sync/user/:id (internal key)──► Game Sync
+Game Sync ──► Chess.com / Lichess APIs ──► upsert games in PostgreSQL
+(Game Sync also runs the same sync for all accounts on its cron schedule)
 ```
 
-### 2. Game Sync Flow
+### Game analysis
 ```
-User Request → API Gateway → Game Sync Service
-                                    ↓
-                            Chess.com/Lichess API
-                                    ↓
-                              Parse PGN
-                                    ↓
-                              PostgreSQL
-                                    ↓
-                            RabbitMQ (Analysis Queue)
+SPA ──POST /analysis/game/:id──► Gateway
+    validate the PGN, enqueue a BullMQ job (one per game), analysis_jobs row = queued
+Gateway worker ──gRPC AnalyzeGame──► Analysis Service (Stockfish)
+Gateway worker ──► store the analysis and per-move evaluations, job = completed
+SPA ◄── the result (a synchronous request waits for the job), or it polls
+        GET /analysis/game/:id/status and then GET /analysis/game/:id
 ```
 
-### 3. Game Analysis Flow
-```
-RabbitMQ → Analysis Engine → Stockfish
-              ↓
-         PostgreSQL (Save Results)
-              ↓
-         WebSocket → Frontend (Real-time Update)
-```
+## Cross-Cutting Concerns
 
-### 4. Statistics Generation Flow
-```
-Scheduled Job → Metadata Service → PostgreSQL (Read Games)
-                       ↓
-                  Process Data
-                       ↓
-                PostgreSQL (Save Stats)
-                       ↓
-                  Redis (Cache)
-```
+- **Authentication**: short-lived JWT access tokens plus refresh tokens; a
+  role guard on admin routes; a shared internal API key between the gateway
+  and Game Sync.
+- **Rate limiting**: a global throttler in the gateway with stricter limits on
+  sensitive routes (admin login, `/auth/exchange`); per-platform rate limiters
+  in Game Sync.
+- **Resilience**: BullMQ retries with backoff for analysis jobs; retry with
+  backoff for platform APIs; a circuit breaker and fallbacks in the AI coach.
+- **Health checks**: `GET /api/v1/analysis/health` on the gateway,
+  `GET /health` on Game Sync, and the gRPC health probe on the Analysis
+  Service, all used by the Docker health checks.
 
 ## Scalability Considerations
 
-### Horizontal Scaling
-- **Stateless Services**: All services are stateless and can be scaled horizontally
-- **Load Balancing**: NGINX or cloud load balancer distributes traffic
-- **Database Replication**: PostgreSQL read replicas for read-heavy operations
+- Apart from Redis-backed state (OAuth state, queues), the gateway is
+  stateless, so several instances can run behind a load balancer.
+- Analysis throughput scales with `ANALYSIS_WORKER_CONCURRENCY` in the
+  gateway, the Stockfish pool size (`WORKER_POOL_SIZE`) in the Analysis
+  Service, or more Analysis Service instances.
+- Game Sync processes accounts in batches (`SYNC_BATCH_SIZE`) and respects
+  each platform's rate limits.
+- Redis must run with `maxmemory-policy noeviction` so queued jobs are never
+  evicted.
 
-### Caching Strategy
-- **Redis**: Cache frequently accessed data
-- **API Gateway**: Response caching for public endpoints
-- **CDN**: Static assets served via CDN
-
-### Queue Management
-- **RabbitMQ**: Handles async processing
-- **Dead Letter Queue**: Failed jobs for manual review
-- **Priority Queues**: Premium users get priority
-
-### Database Optimization
-- **Indexing**: Proper indexes on frequently queried columns
-- **Partitioning**: Large tables partitioned by date
-- **Connection Pooling**: Efficient database connection management
-
-### Monitoring & Observability
-- **Prometheus**: Metrics collection
-- **Grafana**: Visualization dashboards
-- **ELK Stack**: Centralized logging
-- **Jaeger**: Distributed tracing
-
-## Security Architecture
-
-### Authentication & Authorization
-- JWT tokens with short expiration
-- Refresh token rotation
-- Role-based access control (RBAC)
-
-### Data Protection
-- Encryption at rest (PostgreSQL)
-- Encryption in transit (TLS/SSL)
-- Sensitive data hashing (bcrypt)
-
-### API Security
-- Rate limiting per user/IP
-- Request validation
-- CORS configuration
-- API key management for external services
-
-## Deployment Architecture
-
-### Development
-- Docker Compose for local development
-- Hot reload for all services
-- Shared volumes for code
-
-### Production
-- Kubernetes cluster
-- Helm charts for deployment
-- Auto-scaling based on metrics
-- Rolling updates with zero downtime
-
----
-
-**Next Steps**: See [system-design.md](system-design.md) for detailed system design decisions.
+See also: [system-design.md](system-design.md), [services.md](services.md),
+[grpc-design.md](grpc-design.md) and [local-setup.md](local-setup.md).

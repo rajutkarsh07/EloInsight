@@ -78,62 +78,63 @@ EloInsight democratizes chess game analysis by providing a completely free, open
 ## 🛠️ Tech Stack
 
 ### Frontend
-- **React 18** with TypeScript
+- **React 19** with TypeScript
 - **Vite** for fast development and building
 - **TailwindCSS** for utility-first styling
 - **Recharts** for evaluation graphs and data visualization
-- **React Router v6** for navigation
+- **React Router v7** for navigation
 - **Lucide React** for icons
 - **react-chessboard** for interactive chess board
 - **chess.js** for move validation and game logic
 
 ### Backend Services
-- **NestJS** (API Gateway - TypeScript)
-- **Go** (Analysis Service with Stockfish integration)
-- **NestJS** (Game Sync Service - TypeScript)
+- **NestJS** (API Gateway - TypeScript): auth, users, games, analysis queue, AI coach, admin
+- **NestJS** (Game Sync Service - TypeScript): Chess.com and Lichess sync
+- **Go** (Analysis Service - gRPC with Stockfish integration)
+- **React + Vite** (Admin panel)
 
 ### Infrastructure
 - **PostgreSQL** - Primary database with Prisma ORM
-- **Redis** - Caching and session management
+- **Redis** - BullMQ job queue, OAuth state and caching
 - **Docker** - Containerization
 - **Docker Compose** - Local development orchestration
 
 ### Communication
-- **REST API** - Frontend to API Gateway
+- **REST API + SSE** - Frontend to API Gateway
+- **HTTP + internal API key** - API Gateway to Game Sync
 - **gRPC** - API Gateway to Analysis Service
 - **JWT** - Authentication tokens
 - **OAuth 2.0** - Lichess and Google authentication
 
 ## 🏗️ Architecture Overview
 
-EloInsight follows a microservices architecture for scalability and maintainability:
+EloInsight is a small set of services behind one API gateway:
 
 ```
-┌─────────────────┐
-│  React Frontend │
-└────────┬────────┘
-         │ REST API
-         ▼
-┌─────────────────┐
-│  API Gateway    │
-│    (NestJS)     │
-└────────┬────────┘
-         │ gRPC
-    ┌────┴────┬──────────┬──────────┐
-    ▼         ▼          ▼          ▼
-┌────────┐ ┌──────┐ ┌─────────┐ ┌──────────┐
-│  User  │ │ Game │ │Analysis │ │Metadata  │
-│Service │ │Sync  │ │ Engine  │ │ Service  │
-│(NestJS)│ │(Go)  │ │  (Go)   │ │ (Python) │
-└────────┘ └──────┘ └─────────┘ └──────────┘
-    │         │          │            │
-    └─────────┴──────────┴────────────┘
-                     │
-              ┌──────┴──────┐
-              ▼             ▼
-         ┌──────────┐  ┌───────┐
-         │PostgreSQL│  │ Redis │
-         └──────────┘  └───────┘
+ ┌──────────────────┐   ┌──────────────────┐
+ │ Frontend (React) │   │  Admin (React)   │
+ │      :13000      │   │      :13001      │
+ └────────┬─────────┘   └────────┬─────────┘
+          │      REST + SSE      │
+          └──────────┬───────────┘
+                     ▼
+        ┌────────────────────────┐
+        │  API Gateway (NestJS)  │
+        │  :14000 /api/v1        │
+        │  auth · games · queue  │
+        └─────┬────────────┬─────┘
+   HTTP + API │            │ gRPC
+   key        ▼            ▼
+ ┌──────────────────┐  ┌──────────────────┐
+ │ Game Sync        │  │ Analysis Service │
+ │ (NestJS) :14002  │  │ (Go) :50051      │
+ │ Chess.com/Lichess│  │ Stockfish pool   │
+ └────────┬─────────┘  └──────────────────┘
+          ▼
+ ┌──────────────────┐  ┌──────────────────┐
+ │ PostgreSQL       │  │ Redis (BullMQ,   │
+ │ (Prisma)         │  │ OAuth state)     │
+ └──────────────────┘  └──────────────────┘
 ```
 
 For detailed architecture documentation, see [docs/architecture.md](docs/architecture.md).
@@ -144,7 +145,7 @@ For detailed architecture documentation, see [docs/architecture.md](docs/archite
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/EloInsight.git
+git clone https://github.com/rajutkarsh07/EloInsight.git
 cd EloInsight
 
 # Copy environment file
@@ -191,7 +192,7 @@ make db-seed       # Seed sample data
 
 1. **Start infrastructure services**
    ```bash
-   docker-compose -f docker-compose.dev.yml up -d postgres redis
+   docker compose -f docker-compose.dev.yml up -d postgres redis
    ```
 
 2. **Install dependencies and start services**
@@ -258,8 +259,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📧 Contact
 
-- **Issues**: [GitHub Issues](https://github.com/yourusername/EloInsight/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/yourusername/EloInsight/discussions)
+- **Issues**: [GitHub Issues](https://github.com/rajutkarsh07/EloInsight/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/rajutkarsh07/EloInsight/discussions)
 
 ---
 
