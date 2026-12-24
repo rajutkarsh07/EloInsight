@@ -10,11 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/notnil/chess"
+	"go.uber.org/zap"
+
 	"github.com/eloinsight/analysis-service/internal/engine"
 	"github.com/eloinsight/analysis-service/internal/evaluation"
 	"github.com/eloinsight/analysis-service/internal/pool"
-	"github.com/notnil/chess"
-	"go.uber.org/zap"
 )
 
 // PositionCache caches analysis results to avoid re-analyzing common positions
@@ -350,7 +351,7 @@ func (a *Analyzer) AnalyzeGame(ctx context.Context, gameID string, pgn string, d
 	a.pool.Put(eng)
 
 	evals := make([]positionEval, len(positions))
-	var uncachedWork []positionWork
+	uncachedWork := make([]positionWork, 0, len(positions))
 	cacheHits := 0
 
 	a.logger.Info("Starting game analysis",

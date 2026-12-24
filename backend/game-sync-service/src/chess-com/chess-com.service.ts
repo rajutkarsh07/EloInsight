@@ -166,14 +166,11 @@ export class ChessComService {
     /**
      * Parse a Chess.com game into our standard format
      */
-    private parseGame(game: ChessComGame, username: string): ParsedGame | null {
+    private parseGame(game: ChessComGame, _username: string): ParsedGame | null {
         try {
             const { eco, name: openingName } = parseEcoFromPgn(game.pgn || '');
             const termination = parseTerminationFromPgn(game.pgn || '');
             const externalId = extractGameId(game.url, 'chess.com');
-
-            // Determine user's color
-            const isWhite = game.white.username.toLowerCase() === username.toLowerCase();
 
             return {
                 externalId,

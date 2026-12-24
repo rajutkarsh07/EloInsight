@@ -5,13 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/eloinsight/analysis-service/internal/analyzer"
 	"github.com/eloinsight/analysis-service/internal/engine"
 	"github.com/eloinsight/analysis-service/internal/pool"
 	pb "github.com/eloinsight/analysis-service/proto"
-	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // Server implements the AnalysisService gRPC server
@@ -209,8 +210,9 @@ func (s *Server) AnalyzeGameStream(req *pb.AnalyzeGameRequest, stream pb.Analysi
 
 	result, err := s.analyzer.AnalyzeGame(stream.Context(), req.GameId, req.Pgn, depth, int(req.MultiPv), callback)
 	if err != nil {
-		// Send error status
-		stream.Send(&pb.GameAnalysisProgress{
+		// Send error status (best effort: the stream may already be broken,
+		// and the error is returned to the caller below either way)
+		_ = stream.Send(&pb.GameAnalysisProgress{
 			GameId:       req.GameId,
 			CurrentMove:  int32(totalMoves),
 			TotalMoves:   int32(totalMoves),
@@ -422,7 +424,7 @@ func gameAnalysisError(err error) error {
 	case errors.Is(err, analyzer.ErrInvalidPGN):
 		return status.Errorf(codes.InvalidArgument, "%v", err)
 	case errors.Is(err, context.Canceled):
-		return status.Error(codes.Canceled, "game analysis cancelled")
+		return status.Error(codes.Canceled, "game analysis canceled")
 	case errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, "game analysis timed out")
 	}

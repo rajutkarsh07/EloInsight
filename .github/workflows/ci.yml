@@ -188,6 +188,9 @@ jobs:
     defaults:
       run:
         working-directory: backend/database
+    env:
+      # prisma validate resolves env("DATABASE_URL") but never connects.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
     steps:
       - name: Checkout

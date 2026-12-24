@@ -61,7 +61,7 @@ class ApiClient {
                                 error.config.headers.Authorization = `Bearer ${accessToken}`;
                                 return this.client.request(error.config);
                             }
-                        } catch (refreshError) {
+                        } catch {
                             // Refresh failed, logout user
                             localStorage.removeItem('accessToken');
                             localStorage.removeItem('refreshToken');

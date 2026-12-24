@@ -22,9 +22,9 @@ type Config struct {
 	MaxConcurrentAnalyses int
 
 	// Analysis defaults
-	DefaultDepth   int
-	MaxDepth       int
-	MinDepth       int
+	DefaultDepth    int
+	MaxDepth        int
+	MinDepth        int
 	AnalysisTimeout time.Duration
 
 	// Logging
