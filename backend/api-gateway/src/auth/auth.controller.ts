@@ -1,6 +1,7 @@
 import { Controller, Post, Body, HttpCode, HttpStatus, Get, Query, UseGuards, Req, Res } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery, ApiBearerAuth } from '@nestjs/swagger';
-import { AuthService } from './auth.service';
+import { Throttle } from '@nestjs/throttler';
+import { AuthService, OAuthLoginResult } from './auth.service';
 import { AuthResponseDto } from './dto/auth.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { Request, Response } from 'express';
@@ -25,6 +26,23 @@ export class AuthController {
     @ApiResponse({ status: 401, description: 'Invalid refresh token' })
     async refresh(@Body('refreshToken') refreshToken: string): Promise<AuthResponseDto> {
         return this.authService.refreshToken(refreshToken);
+    }
+
+    @Post('exchange')
+    @HttpCode(HttpStatus.OK)
+    @Throttle({ default: { limit: 10, ttl: 60_000 } })
+    @ApiOperation({ summary: 'Exchange a one-time OAuth login code for tokens' })
+    @ApiResponse({ status: 200, description: 'Tokens for the signed-in user' })
+    @ApiResponse({ status: 401, description: 'Invalid, used or expired code' })
+    async exchange(@Body('code') code: string) {
+        return this.authService.exchangeLoginCode(code);
+    }
+
+    /** Redirect to the frontend callback with a one-time code (never tokens). */
+    private async redirectWithLoginCode(res: Response, result: OAuthLoginResult) {
+        const frontendUrl = this.configService.get<string>('FRONTEND_URL') || 'http://localhost:5173';
+        const code = await this.authService.createLoginCode(result);
+        res.redirect(`${frontendUrl}/auth/callback?${new URLSearchParams({ code }).toString()}`);
     }
 
     // ============ Lichess OAuth Endpoints ============
@@ -85,15 +103,13 @@ export class AuthController {
             const result = await this.authService.handleLichessCallback(code, state);
             
             if (result.tokens) {
-                // Login/Register flow - redirect to dashboard with tokens
-                const params = new URLSearchParams({
-                    lichess: 'success',
+                // Login/Register flow
+                await this.redirectWithLoginCode(res, {
+                    provider: 'lichess',
                     username: result.username,
-                    accessToken: result.tokens.accessToken,
-                    refreshToken: result.tokens.refreshToken,
-                    isNewUser: result.isNewUser ? 'true' : 'false',
+                    isNewUser: result.isNewUser,
+                    ...result.tokens,
                 });
-                res.redirect(`${frontendUrl}/auth/callback?${params.toString()}`);
             } else {
                 // Linking flow - redirect to settings
                 res.redirect(`${frontendUrl}/settings?lichess=connected&username=${encodeURIComponent(result.username)}`);
@@ -149,15 +165,12 @@ export class AuthController {
         try {
             const result = await this.authService.handleGoogleCallback(code, state);
             
-            // Redirect to auth callback with tokens
-            const params = new URLSearchParams({
-                google: 'success',
+            await this.redirectWithLoginCode(res, {
+                provider: 'google',
                 username: result.username,
-                accessToken: result.tokens.accessToken,
-                refreshToken: result.tokens.refreshToken,
-                isNewUser: result.isNewUser ? 'true' : 'false',
+                isNewUser: result.isNewUser,
+                ...result.tokens,
             });
-            res.redirect(`${frontendUrl}/auth/callback?${params.toString()}`);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'OAuth failed';
             res.redirect(`${frontendUrl}/login?error=${encodeURIComponent(errorMessage)}`);
