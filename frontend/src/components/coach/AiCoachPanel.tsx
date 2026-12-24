@@ -28,13 +28,14 @@ export interface AiCoachPanelProps {
     onReanalyse?: () => void;
 }
 
-const DISABLED: CoachProblem = {
+/** The coach is off; mention saved explanations only when there are some to show. */
+const disabledProblem = (hasSaved: boolean): CoachProblem => ({
     title: 'AI coach is off',
-    message: 'New AI explanations are not available right now. Saved explanations are still shown.',
+    message: `New AI explanations are not available right now.${hasSaved ? ' Saved explanations are still shown.' : ''}`,
     action: null,
     retryAfterSeconds: null,
     tone: 'notice',
-};
+});
 
 const Shell = ({ children, quota }: { children: ReactNode; quota?: ReactNode }) => (
     <section
@@ -110,7 +111,15 @@ const AiCoachPanel = ({
         ) : undefined;
 
     if (!moment) {
-        const count = [...overview.moments.values()].filter((m) => m.explainable || m.explanations.length > 0).length;
+        // Moments the user can open an explanation for: stored ones, plus new ones while the coach is on.
+        const count = [...overview.moments.values()].filter((m) => m.explanations.length > 0 || (overview.enabled && m.explainable)).length;
+        if (!overview.enabled && count === 0) {
+            return (
+                <Shell>
+                    <CoachUnavailable problem={disabledProblem(false)} />
+                </Shell>
+            );
+        }
         return (
             <Shell quota={quotaLabel}>
                 <p className="text-xs text-zinc-500">
@@ -118,6 +127,15 @@ const AiCoachPanel = ({
                         ? `AI explanations are available for this game's key moments (${count}). Select one in Key Moments or the move list.`
                         : 'This game has no key moments to explain.'}
                 </p>
+            </Shell>
+        );
+    }
+
+    // Nothing stored and nothing can be generated: no style choice to offer.
+    if (!overview.enabled && moment.explanations.length === 0) {
+        return (
+            <Shell>
+                <CoachUnavailable problem={disabledProblem(false)} />
             </Shell>
         );
     }
@@ -156,7 +174,7 @@ const AiCoachPanel = ({
     } else if (entry.status === 'error') {
         body = <CoachUnavailable problem={describeCoachError(entry.error)} onAction={handleAction} />;
     } else if (!overview.enabled || !moment.explainable) {
-        body = <CoachUnavailable problem={overview.enabled ? describeCoachError(new CoachApiError('analysis_unusable')) : DISABLED} onAction={handleAction} />;
+        body = <CoachUnavailable problem={overview.enabled ? describeCoachError(new CoachApiError('analysis_unusable')) : disabledProblem(true)} onAction={handleAction} />;
     } else if (outOfQuota) {
         body = (
             <CoachUnavailable

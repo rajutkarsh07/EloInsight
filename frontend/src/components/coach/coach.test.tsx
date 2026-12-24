@@ -113,13 +113,29 @@ describe('AiCoachPanel', () => {
         expect(panel({ overview, entry: ready('stored') })).toContain('Pushing the g-pawn');
     });
 
-    it('disabled coach: says so, hides the quota, still shows stored explanations', () => {
+    it('disabled coach: says so, hides the quota and the style choice when nothing is saved', () => {
         const overview = readyOverview({ enabled: false });
         const idle = panel({ overview });
         expect(idle).toContain('AI coach is off');
         expect(idle).not.toContain('left today');
         expect(idle).not.toContain('Explain g4');
+        expect(idle).not.toContain('type="radio"');
+        expect(idle).not.toContain('Saved explanations are still shown');
+        // Start position: no misleading "available for key moments" hint.
+        const start = panel({ overview, moveIndex: 0 });
+        expect(start).toContain('AI coach is off');
+        expect(start).not.toContain('key moments (');
+        expect(start).not.toContain('Saved explanations are still shown');
+    });
+
+    it('disabled coach: saved explanations stay browsable by style', () => {
+        const overview = readyOverview({ enabled: false }, [moment({ explanations: [explanation('standard')] })]);
         expect(panel({ overview, entry: ready('stored') })).toContain('Pushing the g-pawn');
+        const otherKind = panel({ overview, kind: 'deeper' });
+        expect(otherKind).toContain('type="radio"');
+        expect(otherKind).toContain('AI coach is off');
+        expect(otherKind).toContain('Saved explanations are still shown.');
+        expect(panel({ overview, moveIndex: 0 })).toContain('key moments (1)');
     });
 
     it('game needing (re-)analysis', () => {
