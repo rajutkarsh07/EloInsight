@@ -672,7 +672,11 @@ model AiRequest {
   feature            String   @db.VarChar(40)
   kind               String?  @db.VarChar(20)
   provider           String   @db.VarChar(30)
+  // The model that produced the response (a fallback model when one ran)
   model              String   @db.VarChar(80)
+  // The model the request asked for
+  requestedModel     String?  @map("requested_model") @db.VarChar(80)
+  fallbackUsed       Boolean  @default(false) @map("fallback_used")
   promptId           String?  @map("prompt_id") @db.VarChar(60)
   promptVersion      Int?     @map("prompt_version")
   cacheKey           String?  @map("cache_key") @db.VarChar(100)

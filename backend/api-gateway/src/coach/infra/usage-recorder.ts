@@ -47,7 +47,11 @@ export interface AiRequestEntry extends TokenUsage {
     feature: string;
     kind?: string | null;
     provider: string;
+    /** The model that produced the response: a fallback model when one ran. */
     model: string;
+    /** The model the request asked for, when different from `model` or for clarity. */
+    requestedModel?: string | null;
+    fallbackUsed?: boolean;
     promptId?: string | null;
     promptVersion?: number | null;
     cacheKey?: string | null;
@@ -99,6 +103,8 @@ export class UsageRecorder {
                     kind: cut(entry.kind, 20),
                     provider: cut(entry.provider, 30) ?? 'unknown',
                     model: cut(entry.model, 80) ?? 'unknown',
+                    requestedModel: cut(entry.requestedModel, 80),
+                    fallbackUsed: entry.fallbackUsed === true,
                     promptId: cut(entry.promptId, 60),
                     promptVersion: entry.promptVersion ?? null,
                     cacheKey: cut(entry.cacheKey, 100),

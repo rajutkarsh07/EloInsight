@@ -43,6 +43,8 @@ describe('UsageRecorder', () => {
                 kind: 'standard',
                 provider: 'anthropic',
                 model: 'claude-opus-5-5',
+                requestedModel: null,
+                fallbackUsed: false,
                 promptId: 'move-explanation',
                 promptVersion: 1,
                 cacheKey: 'coach:expl:v1:abc',
@@ -85,6 +87,16 @@ describe('UsageRecorder', () => {
             latencyMs: 4,
             costMicroUsd: 2_147_483_647,
             attempts: 1,
+        });
+    });
+
+    it('records the requested model and whether a fallback answered', async () => {
+        const { recorder, aiRequest } = makeRecorder();
+        await recorder.record({ ...ENTRY, model: 'claude-opus-4-8', requestedModel: 'claude-opus-5-5', fallbackUsed: true });
+        expect((aiRequest.create.mock.calls[0] as any)[0].data).toMatchObject({
+            model: 'claude-opus-4-8',
+            requestedModel: 'claude-opus-5-5',
+            fallbackUsed: true,
         });
     });
 
