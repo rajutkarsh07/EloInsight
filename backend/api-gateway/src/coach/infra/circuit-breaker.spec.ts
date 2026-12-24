@@ -4,6 +4,9 @@ import { COACH_CONFIG_DEFAULTS } from './coach.config';
 import { MemoryCoachStore } from './memory-coach-store';
 import { COACH_REDIS_OPTIONS, RedisCoachStore } from './redis-coach-store';
 
+// Production times commands out after 1 s; parallel test workers can exceed that on a busy machine.
+const TEST_REDIS_OPTIONS = { ...COACH_REDIS_OPTIONS, commandTimeout: 5_000 };
+
 const REDIS_TEST_URL = process.env.REDIS_TEST_URL;
 const SETTINGS = { failureThreshold: 3, windowMs: 1_000, cooldownMs: 500 };
 
@@ -115,8 +118,8 @@ describe('CircuitBreakers', () => {
     let b: RedisCoachStore;
 
     beforeAll(async () => {
-        a = new RedisCoachStore(new IORedis(REDIS_TEST_URL!, COACH_REDIS_OPTIONS));
-        b = new RedisCoachStore(new IORedis(REDIS_TEST_URL!, COACH_REDIS_OPTIONS));
+        a = new RedisCoachStore(new IORedis(REDIS_TEST_URL!, TEST_REDIS_OPTIONS));
+        b = new RedisCoachStore(new IORedis(REDIS_TEST_URL!, TEST_REDIS_OPTIONS));
         await Promise.all([a.ready(), b.ready()]);
     });
     afterAll(async () => {

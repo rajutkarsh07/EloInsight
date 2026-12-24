@@ -7,6 +7,7 @@ import { UsersModule } from './users/users.module';
 import { GamesModule } from './games/games.module';
 import { AnalysisModule } from './analysis/analysis.module';
 import { AdminModule } from './admin/admin.module';
+import { CoachModule } from './coach/coach.module';
 import { PrismaModule } from './prisma/prisma.module';
 
 @Module({
@@ -30,6 +31,7 @@ import { PrismaModule } from './prisma/prisma.module';
         GamesModule,
         AnalysisModule,
         AdminModule,
+        CoachModule,
     ],
     providers: [
         {

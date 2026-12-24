@@ -60,6 +60,18 @@ export class CoachLimits {
             : { status: 'exceeded', used: result.value, limit, resetsAt };
     }
 
+    /**
+     * Today's usage without reserving anything (for status displays). Reads
+     * the live counter, or Postgres when the counter does not exist yet.
+     */
+    async userUsage(userId: string, now = new Date()): Promise<{ used: number; limit: number; remaining: number; resetsAt: Date }> {
+        if (!userId) throw new RangeError('userId is required');
+        const limit = this.config.userDailyLimit;
+        const raw = await this.store.get(CoachLimits.userQuotaKey(userId, now));
+        const used = raw !== null ? Number(raw) : await this.usage.countUserGenerationsSince(userId, utcDayStart(now));
+        return { used, limit, remaining: Math.max(0, limit - used), resetsAt: nextUtcMidnight(now) };
+    }
+
     /** Give back a reserved generation when the provider produced nothing. */
     async refundUserGeneration(reservation: UserQuotaReservation): Promise<void> {
         if (reservation.status !== 'reserved') return;

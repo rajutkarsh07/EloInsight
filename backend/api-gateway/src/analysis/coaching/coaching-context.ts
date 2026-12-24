@@ -1,8 +1,9 @@
 /**
- * Integration point for future AI coaching. Nothing here calls a language model.
+ * Stockfish-backed coaching context. Nothing here calls a language model.
  *
- * `buildCoachingContext` turns a stored, Stockfish-backed analysis into a small,
- * typed, size-bounded document that a coaching provider can explain. The engine
+ * `buildCoachingContext` turns a stored analysis into a small, typed,
+ * size-bounded document. The AI coach (src/coach) projects single moments of
+ * it into anonymous MoveFacts before anything reaches a model. The engine
  * stays authoritative: every number and move in the context comes from stored
  * analysis rows, and a provider is expected to explain them, not re-evaluate
  * the position.
@@ -103,21 +104,6 @@ export interface CoachingContext {
     perspective: Side | null;
     players: Record<Side, CoachingPlayerSummary>;
     moments: CoachingMoment[];
-}
-
-/** What a future provider would return. Not produced anywhere in this phase. */
-export interface CoachingNarrative {
-    contextVersion: number;
-    provider: string;
-    summary: string;
-    moments: Array<{ moveIndex: number; explanation: string }>;
-    focusAreas: Array<{ area: string; advice: string }>;
-}
-
-/** Contract for a future coaching provider (LLM or rule-based). No implementation yet. */
-export interface CoachingProvider {
-    readonly name: string;
-    explain(context: CoachingContext): Promise<CoachingNarrative>;
 }
 
 // ---------------------------------------------------------------------------

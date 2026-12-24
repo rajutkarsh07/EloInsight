@@ -29,8 +29,7 @@ class CoachStoreLifecycle implements OnModuleDestroy {
 }
 
 /**
- * Persistence and limits for the AI coach. Not imported by AppModule yet:
- * the provider and endpoints that use it arrive in later steps. Depends on
+ * Persistence and limits for the AI coach, used by CoachModule. Depends on
  * the global PrismaModule and ConfigModule.
  */
 @Module({

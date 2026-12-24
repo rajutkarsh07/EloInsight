@@ -5,6 +5,9 @@ import { DedupLock } from './dedup-lock';
 import { MemoryCoachStore } from './memory-coach-store';
 import { COACH_REDIS_OPTIONS, RedisCoachStore } from './redis-coach-store';
 
+// Production times commands out after 1 s; parallel test workers can exceed that on a busy machine.
+const TEST_REDIS_OPTIONS = { ...COACH_REDIS_OPTIONS, commandTimeout: 5_000 };
+
 const REDIS_TEST_URL = process.env.REDIS_TEST_URL;
 const realSleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -120,7 +123,7 @@ describe('DedupLock', () => {
     let stores: RedisCoachStore[];
 
     beforeAll(async () => {
-        stores = [0, 1, 2].map(() => new RedisCoachStore(new IORedis(REDIS_TEST_URL!, COACH_REDIS_OPTIONS)));
+        stores = [0, 1, 2].map(() => new RedisCoachStore(new IORedis(REDIS_TEST_URL!, TEST_REDIS_OPTIONS)));
         await Promise.all(stores.map((s) => s.ready()));
     });
     afterAll(async () => {
