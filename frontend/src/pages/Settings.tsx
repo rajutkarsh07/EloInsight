@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Save, CheckCircle, AlertCircle, RefreshCw, ExternalLink, Shield, ShieldCheck, Unlink } from 'lucide-react';
 import { authService } from '../services/authService';
+import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../services/apiClient';
 import { cn } from '../lib/utils';
 
@@ -14,6 +15,7 @@ interface LinkedAccounts {
 
 const Settings = () => {
     const [searchParams, setSearchParams] = useSearchParams();
+    const { refreshUser } = useAuth();
     const [accounts, setAccounts] = useState<LinkedAccounts>({
         chessCom: '',
         lichess: '',
@@ -90,6 +92,10 @@ const Settings = () => {
                 chessComUsername: accounts.chessCom,
                 // Lichess can only be set via OAuth, not manually
             });
+
+            // Keep the app-wide user in sync so pages that match the player's
+            // username (e.g. win/loss badges) see the new account immediately.
+            await refreshUser();
 
             setSuccess('Settings saved successfully');
         } catch (err) {
