@@ -67,7 +67,7 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm test -- --passWithNoTests
+        run: npm test
 
   # ==========================================================================
   # API Gateway
