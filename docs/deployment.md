@@ -34,7 +34,7 @@ cp .env.example .env
 
 3. **Start Infrastructure**
 ```bash
-docker-compose up -d postgres redis rabbitmq
+docker compose -f docker-compose.dev.yml up -d postgres redis
 ```
 
 4. **Database Migration**
@@ -190,16 +190,16 @@ volumes:
 
 ```bash
 # Build all services
-docker-compose build
+docker compose build
 
 # Start all services
-docker-compose up -d
+docker compose up -d
 
 # View logs
-docker-compose logs -f
+docker compose logs -f
 
 # Stop all services
-docker-compose down
+docker compose down
 ```
 
 ## Production Deployment
@@ -463,11 +463,11 @@ docker logs redis
 **Service Won't Start**:
 ```bash
 # Check logs
-docker-compose logs service-name
+docker compose logs service-name
 
 # Rebuild
-docker-compose build service-name
-docker-compose up -d service-name
+docker compose build service-name
+docker compose up -d service-name
 ```
 
 **High Memory Usage**:

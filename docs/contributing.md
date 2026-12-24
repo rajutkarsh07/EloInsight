@@ -50,11 +50,20 @@ We are committed to providing a welcoming and inclusive environment for all cont
    git remote add upstream https://github.com/original/EloInsight.git
    ```
 
-3. **Install dependencies**
+3. **Start the infrastructure** (PostgreSQL and Redis)
    ```bash
-   # See deployment.md for detailed setup
-   docker-compose up -d postgres redis rabbitmq
+   make dev-infra
+   # or, without make:
+   docker compose -f docker-compose.dev.yml up -d postgres redis
    ```
+   See [local-setup.md](local-setup.md) for the full setup.
+
+   > **Docker Compose v2:** the commands in these docs use `docker compose`
+   > (with a space), the Compose v2 plugin bundled with Docker Desktop and
+   > Docker Engine 20.10+. Check with `docker compose version`. The legacy
+   > standalone `docker-compose` (v1) is deprecated; no alias or symlink is
+   > needed. The Makefile detects v2 and falls back to `docker-compose`
+   > automatically, or you can force one: `make dev COMPOSE=docker-compose`.
 
 4. **Create a branch**
    ```bash

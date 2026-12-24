@@ -370,7 +370,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Build Docker images
-        run: docker-compose build
+        run: docker compose build
 ```
 
 ## Why These Choices
