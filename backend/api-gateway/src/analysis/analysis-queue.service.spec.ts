@@ -147,6 +147,32 @@ describe('AnalysisQueueService.runAnalysis (unit)', () => {
         await expect(svc.waitForResult(GAME.id, 1000)).resolves.toBe(RESULT);
         expect(grpc.analyzeGame).toHaveBeenCalledTimes(1);
     });
+
+    describe('onWorkerFailed', () => {
+        const job = (rowId: string) => ({ data: { gameId: GAME.id, userId: GAME.userId, depth: 18, analysisJobId: rowId }, attemptsMade: 1 }) as any;
+
+        it('marks a job that BullMQ failed for stalling as FAILED, with the game', async () => {
+            const svc = makeService({}, {}, prisma, persistence);
+            const row = await newRow();
+            prisma.jobs.get(row.id).status = 'RUNNING';
+
+            await svc.onWorkerFailed(job(row.id), new Error('job stalled more than allowable limit'));
+
+            expect(prisma.jobs.get(row.id)).toMatchObject({ status: 'FAILED', retryCount: 1 });
+            expect(prisma.jobs.get(row.id).errorMessage).toMatch(/interrupted/);
+            expect(prisma.games.get(GAME.id).analysisStatus).toBe('FAILED');
+        });
+
+        it('ignores failures the processor already recorded', async () => {
+            const svc = makeService({}, {}, prisma, persistence);
+            const row = await newRow();
+
+            await svc.onWorkerFailed(job(row.id), new Error('UNAVAILABLE: engine down'));
+
+            expect(prisma.jobs.get(row.id).status).toBe('QUEUED');
+            expect(prisma.analysisJob.update).not.toHaveBeenCalled();
+        });
+    });
 });
 
 /**
